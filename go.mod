@@ -6,7 +6,7 @@ toolchain go1.26.12
 
 require (
 	github.com/microcosm-cc/bluemonday v1.0.27
-	github.com/mmcdole/gofeed v1.5.0
+	github.com/mmcdole/gofeed v1.7.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.64.0
 	modernc.org/sqlite v1.61.1
