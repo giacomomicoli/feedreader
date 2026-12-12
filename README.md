@@ -140,7 +140,10 @@ transcript switch; nobody sees anyone else's.
   all its data, and the next start prints a new setup link.
 
 Limits per account: 500 sources, 200 folders, 1000 tags, 50 digests, 100
-transcripts waiting at a time; 50 accounts per server.
+transcripts waiting at a time; 50 accounts per server. On-demand fetches are
+paced per account: **Refresh** of everything (or of a folder or list) 5 times
+in a row, then once every 5 minutes; of one source 10 times, then once every
+30 seconds; and 20 checks in the add flow, then one every 15 seconds.
 
 ## Configuration
 

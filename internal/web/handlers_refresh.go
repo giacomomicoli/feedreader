@@ -82,8 +82,14 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, fmt.Errorf("get feed %d: %w", sc.ID, err))
 			return
 		}
+		if s.limited(w, r, s.refreshFeed, "refreshes") {
+			return
+		}
 		err = s.sched.Refresh(ctx, userID(ctx), sc.ID)
 	} else {
+		if s.limited(w, r, s.refreshAll, "refreshes of everything") {
+			return
+		}
 		err = s.sched.RefreshAll(ctx, userID(ctx))
 	}
 	if err != nil {

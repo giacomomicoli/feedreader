@@ -32,7 +32,8 @@ stored becomes its data. Migration 0008 gives every row an owner.
 - `feedreader -reset-admin` resets a forgotten administrator password and
   keeps its data.
 - Per-account limits: 500 sources, 200 folders, 1000 tags, 50 digests, 100
-  transcripts waiting; 50 accounts.
+  transcripts waiting; 50 accounts. Refreshes and add-flow checks are paced
+  per account.
 
 ### Changed
 
@@ -40,6 +41,11 @@ stored becomes its data. Migration 0008 gives every row an owner.
   own. `FR_TRANSCRIPTS` and `FR_YOUTUBE_FALLBACK` stay server-wide.
 
 ### Security
+
+- Query values in feed URLs are hidden in logs and error messages, like the
+  userinfo already was.
+- A source's last error says what kind of failure it was, without the
+  addresses the server dialled or resolved.
 
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and
   GO-2026-7052 in `net/http`.

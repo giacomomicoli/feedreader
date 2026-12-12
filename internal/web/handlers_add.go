@@ -199,6 +199,9 @@ func (s *server) handleAddResolve(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
+		return
+	}
 	input := strings.TrimSpace(r.PostForm.Get("url"))
 	v := addView{Step: stepURL, URL: input}
 	if err := s.presetFolder(r, &v); err != nil {
@@ -241,6 +244,9 @@ func (s *server) handleAddResolve(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAddPreview(w http.ResponseWriter, r *http.Request) {
 	if err := parseForm(r); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
 		return
 	}
 	input := strings.TrimSpace(r.PostForm.Get("url"))
@@ -358,6 +364,9 @@ func (s *server) handleAddFolderField(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 	if err := parseForm(r); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
 		return
 	}
 	ctx := r.Context()

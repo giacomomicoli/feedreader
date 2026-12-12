@@ -238,6 +238,17 @@ const (
 	// they ask for one by hand: the queue is shared and served one video at
 	// a time, so one account cannot push everyone else's back by days.
 	MaxQueuedTranscriptsPerUser = 100
+
+	// How often one user can make the server fetch on demand: a burst,
+	// then one more every interval. Refreshing everything can fetch up to
+	// MaxFeedsPerUser sources; a single source, one; an add-flow check
+	// (finding a site's feeds, previewing one, subscribing) a few.
+	RefreshAllBurst  = 5
+	RefreshAllEvery  = 5 * time.Minute
+	RefreshFeedBurst = 10
+	RefreshFeedEvery = 30 * time.Second
+	AddChecksBurst   = 20
+	AddChecksEvery   = 15 * time.Second
 )
 
 // Signup modes (FR_SIGNUP): who may create an account.

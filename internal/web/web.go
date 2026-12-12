@@ -108,8 +108,10 @@ type server struct {
 
 	hasher   *auth.Hasher
 	throttle *auth.Throttle
-	claimed  atomic.Bool            // the first account is claimed (see unclaimed)
-	setup    atomic.Pointer[[]byte] // digest of the setup code; nil once used
+	// Per-user limits on fetches made on demand (config.Refresh*, AddChecks*).
+	refreshAll, refreshFeed, addChecks *rateLimiter
+	claimed                            atomic.Bool            // the first account is claimed (see unclaimed)
+	setup                              atomic.Pointer[[]byte] // digest of the setup code; nil once used
 }
 
 // New returns the complete HTTP handler (routes, static files, security
@@ -127,16 +129,19 @@ func newServer(d Deps) (*server, error) {
 		return nil, errors.New("web: Store, Sched and Resolver are required")
 	}
 	s := &server{
-		cfg:      d.Config,
-		store:    d.Store,
-		sched:    d.Sched,
-		resolver: d.Resolver,
-		log:      d.Log,
-		hosts:    allowedHosts(d.Config.Listen, d.AllowedHosts),
-		now:      time.Now,
-		loc:      time.Local,
-		hasher:   auth.NewHasher(auth.DefaultParams, config.HashSlots, config.HashWait),
-		throttle: auth.NewThrottle(config.LoginFreeFailures, config.LoginMaxDelay, config.LoginTrackedNames),
+		cfg:         d.Config,
+		store:       d.Store,
+		sched:       d.Sched,
+		resolver:    d.Resolver,
+		log:         d.Log,
+		hosts:       allowedHosts(d.Config.Listen, d.AllowedHosts),
+		now:         time.Now,
+		loc:         time.Local,
+		hasher:      auth.NewHasher(auth.DefaultParams, config.HashSlots, config.HashWait),
+		throttle:    auth.NewThrottle(config.LoginFreeFailures, config.LoginMaxDelay, config.LoginTrackedNames),
+		refreshAll:  newRateLimiter(config.RefreshAllBurst, config.RefreshAllEvery),
+		refreshFeed: newRateLimiter(config.RefreshFeedBurst, config.RefreshFeedEvery),
+		addChecks:   newRateLimiter(config.AddChecksBurst, config.AddChecksEvery),
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
