@@ -15,10 +15,16 @@ import (
 var inviteLinkRE = regexp.MustCompile(`value="(https?://[^"]+)/invite#([A-Za-z0-9_-]+)"`)
 
 // createInvite makes an invite as the owner and returns the link's origin
-// and code.
+// and code. The POST redirects to the Users page, which shows the link
+// once (opts apply to both requests).
 func createInvite(t *testing.T, e *testEnv, opts ...reqOpt) (origin, code string) {
 	t.Helper()
-	w := e.post("/users/invites", nil, opts...)
+	p := e.post("/users/invites", nil, opts...)
+	wantStatus(t, p, http.StatusSeeOther)
+	if loc := p.Header().Get("Location"); loc != "/users" {
+		t.Fatalf("Location = %q, want /users", loc)
+	}
+	w := e.get("/users", opts...)
 	wantStatus(t, w, http.StatusOK)
 	wantContains(t, w.Body.String(), "expires in 7 days")
 	m := inviteLinkRE.FindStringSubmatch(w.Body.String())
@@ -85,6 +91,23 @@ func TestInvite_SignUpOnceWithALinkFromTheAdministrator(t *testing.T) {
 	wantNotContains(t, home.Body.String(), `href="/users"`)
 	wantStatus(t, e.post("/invite", inviteForm(code, "dave"), anonymous), http.StatusForbidden)
 	wantContains(t, e.get("/users").Body.String(), "Used by carol")
+}
+
+// TestInvite_ReloadingTheUsersPageMakesNoInviteAndHidesTheLink: creation
+// is POST-redirect-GET, so reloading makes no second invite; the link is
+// shown once, to the session that made it only.
+func TestInvite_ReloadingTheUsersPageMakesNoInviteAndHidesTheLink(t *testing.T) {
+	e := newTestEnv(t)
+	other := e.sessionCookie(e.owner.ID)
+	wantStatus(t, e.post("/users/invites", nil), http.StatusSeeOther)
+	wantNotContains(t, e.get("/users", asUser(other)).Body.String(), `id="invite-link"`)
+	if m := inviteLinkRE.FindStringSubmatch(e.get("/users").Body.String()); m == nil {
+		t.Fatal("the session that made the invite does not see its link")
+	}
+	wantNotContains(t, e.get("/users").Body.String(), `id="invite-link"`)
+	if invs, _ := e.st.ListInvites(context.Background()); len(invs) != 1 {
+		t.Errorf("invites = %d, want 1", len(invs))
+	}
 }
 
 func TestInvite_ClosedSignupRefusesLinks(t *testing.T) {

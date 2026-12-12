@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
@@ -96,6 +97,8 @@ func (s *server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, fmt.Errorf("users page: %w", err))
 		return
 	}
+	sess, _ := sessionOf(r.Context())
+	v.NewLink = s.newLinks.take(sess.token, s.now())
 	s.renderUsers(w, r, http.StatusOK, v)
 }
 
@@ -127,8 +130,52 @@ func (s *server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("invite created", "by", userID(r.Context()))
-	v.NewLink = siteOrigin(r) + "/invite#" + tok
-	s.renderUsers(w, r, http.StatusOK, v)
+	sess, _ := sessionOf(r.Context())
+	s.newLinks.put(sess.token, siteOrigin(r)+"/invite#"+tok, now)
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
+}
+
+// newLinkShownFor is how long a new invite link waits for the Users page
+// that shows it, after the redirect that follows its creation.
+const newLinkShownFor = 5 * time.Minute
+
+// newLinks holds each session's invite link just made until the Users page
+// shows it, once: creation is POST-redirect-GET (reloading makes no second
+// invite), and the code never goes into a URL or a cookie.
+type newLinks struct {
+	mu    sync.Mutex
+	links map[string]newLink // by session token digest
+}
+
+type newLink struct {
+	url     string
+	expires time.Time
+}
+
+func (n *newLinks) put(session []byte, link string, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.links == nil {
+		n.links = map[string]newLink{}
+	}
+	for k, l := range n.links {
+		if !l.expires.After(now) {
+			delete(n.links, k)
+		}
+	}
+	n.links[string(session)] = newLink{url: link, expires: now.Add(newLinkShownFor)}
+}
+
+// take returns the session's pending link, if any, and forgets it.
+func (n *newLinks) take(session []byte, now time.Time) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	l, ok := n.links[string(session)]
+	delete(n.links, string(session))
+	if !ok || !l.expires.After(now) {
+		return ""
+	}
+	return l.url
 }
 
 // siteOrigin is the scheme and host the browser reached this server at:

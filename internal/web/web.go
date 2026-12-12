@@ -110,6 +110,7 @@ type server struct {
 	throttle *auth.Throttle
 	// Per-user limits on fetches made on demand (config.Refresh*, AddChecks*).
 	refreshAll, refreshFeed, addChecks *rateLimiter
+	newLinks                           newLinks               // invite links waiting to be shown once
 	claimed                            atomic.Bool            // the first account is claimed (see unclaimed)
 	setup                              atomic.Pointer[[]byte] // digest of the setup code; nil once used
 }

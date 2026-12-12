@@ -137,7 +137,9 @@ transcript switch; nobody sees anyone else's.
   which signs you out everywhere else. A forgotten administrator password:
   stop the service and run `feedreader -reset-admin` (with the same
   settings). It clears the administrator's username and password but keeps
-  all its data, and the next start prints a new setup link.
+  all its data, and the next start prints a new setup link. Until that link
+  is used, every other user is sent to the setup page too and cannot use
+  the reader, so claim it again right away.
 
 Limits per account: 500 sources, 200 folders, 1000 tags, 50 digests, 100
 transcripts waiting at a time; 50 accounts per server. On-demand fetches are
