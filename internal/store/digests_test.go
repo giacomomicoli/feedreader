@@ -257,17 +257,17 @@ func TestSetDigestSources_RejectsUnknownAndInvalidIDsAtomically(t *testing.T) {
 	}
 }
 
-// TestSetDigestSources_RefusesAStaleForm: feed, folder and tag ids are
-// reused once the highest one is deleted, so a settings form left open
-// across a delete and a create would attach another source than the one it
-// showed. The form posts back the fingerprint of the sources it offered;
+// TestSetDigestSources_RefusesAStaleForm: a settings form left open across
+// a delete and a create offered sources that are no longer the ones stored.
+// Ids are never reused (0008), so the deleted source cannot be picked up
+// by its successor, but the form is still out of date. The form posts back the fingerprint of the sources it offered;
 // once any of them changed, the save is refused and nothing changes.
 func TestSetDigestSources_RefusesAStaleForm(t *testing.T) {
 	for _, tc := range []struct {
 		kind string
 		// reuse deletes the source of that kind with the highest id and
-		// creates another one, which gets its id; it returns both ids and
-		// what the stale form saves when the old source was picked.
+		// creates another one; it returns both ids and what the stale form
+		// saves when the new source was picked.
 		reuse func(t *testing.T, fx *gridFixture) (old, reused int64, src DigestSources)
 	}{
 		{"feed", func(t *testing.T, fx *gridFixture) (int64, int64, DigestSources) {
@@ -296,8 +296,8 @@ func TestSetDigestSources_RefusesAStaleForm(t *testing.T) {
 			offered := offeredSources(t, s) // the settings form is rendered
 
 			old, reused, src := tc.reuse(t, fx)
-			if reused != old {
-				t.Fatalf("the new %s got id %d, not the deleted one's %d", tc.kind, reused, old)
+			if reused == old {
+				t.Fatalf("the new %s reused the deleted one's id %d", tc.kind, old)
 			}
 			if err := s.SetDigestSources(ctx, d.ID, src, offered); !errors.Is(err, ErrConflict) {
 				t.Fatalf("stale form: err = %v, want ErrConflict", err)

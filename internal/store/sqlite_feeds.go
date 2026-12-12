@@ -147,10 +147,10 @@ func (s *SQLite) CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, 
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		err := tx.QueryRowContext(ctx,
-			`INSERT INTO feeds (kind, url, site_url, title, original_title, icon_url, folder_id,
+			`INSERT INTO feeds (user_id, kind, url, site_url, title, original_title, icon_url, folder_id,
 				etag, last_modified, last_fetched_at, next_fetch_at, created_at, ttl_sec,
 				initial_pending, error_count, last_error)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 RETURNING id`,
 			string(f.Kind), f.URL, nullStr(f.SiteURL), feedTitle(f), nullStr(f.OriginalTitle),
 			nullStr(f.IconURL), nullID(f.FolderID), nullStr(f.ETag), nullStr(f.LastModified),

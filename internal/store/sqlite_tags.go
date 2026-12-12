@@ -90,7 +90,7 @@ func (s *SQLite) AddEntryTag(ctx context.Context, entryID int64, name string) (T
 			return fmt.Errorf("entry %d: %w", entryID, classify(err))
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tags (name, name_key) VALUES (?, ?) ON CONFLICT (name_key) DO NOTHING`,
+			`INSERT INTO tags (user_id, name, name_key) VALUES (1, ?, ?) ON CONFLICT (user_id, name_key) DO NOTHING`,
 			name, key); err != nil {
 			return fmt.Errorf("create tag: %w", err)
 		}

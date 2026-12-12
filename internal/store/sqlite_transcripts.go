@@ -38,7 +38,7 @@ const endRefusalsSQL = `UPDATE transcript_pause SET refusals = 0 WHERE id = 1 AN
 // transcriptSwitchesSQL reads, for one feed, whether the global transcript
 // setting and the feed's own switch are both on.
 const transcriptSwitchesSQL = `SELECT
-	EXISTS (SELECT 1 FROM app_settings WHERE key = '` + settingTranscripts + `' AND value = '1')
+	EXISTS (SELECT 1 FROM user_settings WHERE user_id = 1 AND key = '` + settingTranscripts + `' AND value = '1')
 	AND EXISTS (SELECT 1 FROM feeds WHERE id = ? AND transcripts_enabled = 1)`
 
 // queueTranscripts queues the transcripts of the entries ids of feedID as of
@@ -289,7 +289,7 @@ func (s *SQLite) RequestTranscript(ctx context.Context, entryID int64, at time.T
 const settingTranscripts = "transcripts"
 
 // transcriptsOnSQL reads the global transcript switch.
-const transcriptsOnSQL = `SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = '` + settingTranscripts + `' AND value = '1')`
+const transcriptsOnSQL = `SELECT EXISTS (SELECT 1 FROM user_settings WHERE user_id = 1 AND key = '` + settingTranscripts + `' AND value = '1')`
 
 // TranscriptsSetting returns the global transcript switch (off unless set).
 func (s *SQLite) TranscriptsSetting(ctx context.Context) (bool, error) {
@@ -313,8 +313,8 @@ func (s *SQLite) SetTranscriptsSetting(ctx context.Context, on bool, at time.Tim
 		if err := tx.QueryRowContext(ctx, transcriptsOnSQL).Scan(&was); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value) VALUES (?, ?)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, settingTranscripts, strconv.Itoa(boolInt(on))); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_settings (user_id, key, value) VALUES (1, ?, ?)
+			ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value`, settingTranscripts, strconv.Itoa(boolInt(on))); err != nil {
 			return err
 		}
 		if on && !was {

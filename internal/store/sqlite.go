@@ -173,8 +173,9 @@ type rowScanner interface {
 
 // classify maps driver errors to the package sentinels while keeping the
 // original error in the chain: unique and primary-key violations become
-// ErrConflict, foreign-key violations (a referenced row is missing) and
-// sql.ErrNoRows become ErrNotFound. Other errors are returned unchanged.
+// ErrConflict; foreign-key violations (a referenced row is missing), the
+// ownership triggers of 0008 (a referenced row belongs to another user, so
+// for this user it does not exist) and sql.ErrNoRows become ErrNotFound. Other errors are returned unchanged.
 func classify(err error) error {
 	if err == nil {
 		return nil
@@ -187,7 +188,7 @@ func classify(err error) error {
 		switch se.Code() {
 		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 			return fmt.Errorf("%w: %w", ErrConflict, err)
-		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, sqlite3.SQLITE_CONSTRAINT_TRIGGER:
 			return fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 	}

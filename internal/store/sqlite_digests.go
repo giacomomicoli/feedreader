@@ -101,8 +101,8 @@ func (s *SQLite) CreateDigest(ctx context.Context, name string) (Digest, error) 
 		return Digest{}, fmt.Errorf("store: create digest: %w", err)
 	}
 	d, err := scanDigest(s.db.QueryRowContext(ctx,
-		`INSERT INTO digests (name, name_key, position, created_at)
-		 VALUES (?, ?, COALESCE((SELECT MAX(position) FROM digests), -1) + 1, ?)
+		`INSERT INTO digests (user_id, name, name_key, position, created_at)
+		 VALUES (1, ?, ?, COALESCE((SELECT MAX(position) FROM digests), -1) + 1, ?)
 		 RETURNING `+digestCols, name, foldName(name), s.now().Unix()))
 	if err != nil {
 		return Digest{}, fmt.Errorf("store: create digest %q: %w", name, classify(err))

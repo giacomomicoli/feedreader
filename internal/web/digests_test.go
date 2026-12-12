@@ -424,18 +424,17 @@ func TestDigestSourcesValidation(t *testing.T) {
 // after the sources it offered changed.
 const staleSourcesMsg = "The folders, sources or tags changed since this page was loaded, so nothing was saved."
 
-// TestDigestSourcesStaleFormIsAConflict: feed, folder and tag ids are
-// reused once the highest one is deleted, so a settings page left open
-// while a source is deleted and another one created must not attach the
-// new one. The save answers 409 with the sources form re-rendered as it is
+// TestDigestSourcesStaleFormIsAConflict: a settings page left open while a
+// source is deleted and another one created offered other sources than
+// there are now (ids are never reused, but the form is out of date), so
+// its save must not attach anything. The save answers 409 with the sources form re-rendered as it is
 // now (in place for htmx, as the page without JavaScript), and nothing
 // changes until that form is saved.
 func TestDigestSourcesStaleFormIsAConflict(t *testing.T) {
 	for _, tc := range []struct {
 		kind string
 		// reuse deletes the fixture's source of that kind with the highest
-		// id and creates another one, which gets its id and is labelled
-		// label in the form.
+		// id and creates another one, labelled label in the form.
 		reuse func(t *testing.T, fx *digestFixture) (old, reused int64, label string)
 	}{
 		{sourceFeed, func(t *testing.T, fx *digestFixture) (int64, int64, string) {
@@ -472,11 +471,11 @@ func TestDigestSourcesStaleFormIsAConflict(t *testing.T) {
 			path := digestPage(fx.digest.ID) + "/sources"
 			stale := fx.sourcesForm(nil) // the settings page is rendered
 			old, reused, label := tc.reuse(t, fx)
-			if reused != old {
-				t.Fatalf("the new %s got id %d, not the deleted one's %d", tc.kind, reused, old)
+			if reused == old {
+				t.Fatalf("the new %s reused the deleted one's id %d", tc.kind, old)
 			}
 			before := fx.sources()
-			stale.Set(tc.kind, idStr(reused)) // the deleted source was picked
+			stale.Set(tc.kind, idStr(reused)) // a source the form never offered
 
 			w := e.post(path, stale, htmx)
 			wantStatus(t, w, http.StatusConflict)
