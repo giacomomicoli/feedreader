@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -235,8 +236,15 @@ func (s *server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 	s.renderAuth(w, r, http.StatusOK, v)
 }
 
-// msgBusy answers an attempt that found every hashing slot taken.
+// msgBusy answers an attempt that found every hashing slot taken, or a
+// username's queue of attempts full; setBusyRetry goes with it.
 const msgBusy = "The server is busy. Try again in a moment."
+
+// setBusyRetry tells the client when to try a busy answer again (RFC 9110,
+// section 10.2.3).
+func setBusyRetry(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(config.BusyRetryAfter/time.Second)))
+}
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := parseForm(r); err != nil {
@@ -256,6 +264,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	done, err := s.throttle.Enter(ctx, key)
 	if err != nil {
 		if errors.Is(err, auth.ErrBusy) {
+			setBusyRetry(w)
 			s.renderAuth(w, r, http.StatusServiceUnavailable, loginView(name, msgBusy))
 		}
 		return // otherwise the client went away
@@ -277,6 +286,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// as long as for a real one.
 	ok, rehash, err := s.hasher.Verify(ctx, u.PasswordHash, pw)
 	if errors.Is(err, auth.ErrBusy) {
+		setBusyRetry(w)
 		s.renderAuth(w, r, http.StatusServiceUnavailable, loginView(name, msgBusy))
 		return
 	}

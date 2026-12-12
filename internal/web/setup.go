@@ -63,6 +63,9 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	name, pwHash, status, msg := s.newCredentials(r)
 	if msg != "" {
+		if status == http.StatusServiceUnavailable {
+			setBusyRetry(w)
+		}
 		s.renderAuth(w, r, status, setupView(username, msg))
 		return
 	}

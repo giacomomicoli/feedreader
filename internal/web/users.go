@@ -305,6 +305,9 @@ func (s *server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	name, pwHash, status, msg := s.newCredentials(r)
 	if msg != "" {
+		if status == http.StatusServiceUnavailable {
+			setBusyRetry(w)
+		}
 		s.renderAuth(w, r, status, inviteView(username, msg))
 		return
 	}
@@ -360,6 +363,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	done, err := s.throttle.Enter(ctx, key)
 	if err != nil {
 		if errors.Is(err, auth.ErrBusy) {
+			setBusyRetry(w)
 			s.renderAccount(w, r, http.StatusServiceUnavailable, accountPageView{Error: msgBusy})
 		}
 		return
@@ -372,6 +376,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, _, err := s.hasher.Verify(ctx, sess.user.PasswordHash, cur)
 	if errors.Is(err, auth.ErrBusy) {
+		setBusyRetry(w)
 		s.renderAccount(w, r, http.StatusServiceUnavailable, accountPageView{Error: msgBusy})
 		return
 	}
@@ -396,6 +401,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	}
 	h, err := s.hasher.Hash(ctx, pw)
 	if errors.Is(err, auth.ErrBusy) {
+		setBusyRetry(w)
 		s.renderAccount(w, r, http.StatusServiceUnavailable, accountPageView{Error: msgBusy})
 		return
 	}
@@ -451,6 +457,9 @@ func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	username := r.PostForm.Get("username")
 	name, pwHash, status, msg := s.newCredentials(r)
 	if msg != "" {
+		if status == http.StatusServiceUnavailable {
+			setBusyRetry(w)
+		}
 		s.renderAuth(w, r, status, signupView(username, msg))
 		return
 	}

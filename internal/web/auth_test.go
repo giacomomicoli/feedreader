@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
@@ -368,5 +370,56 @@ func TestAuth_NoUsernameLockout(t *testing.T) {
 	wantStatus(t, e.post("/account/password", form, asUser(bc)), http.StatusOK)
 	if d := e.delays.last(); d == 0 || d > config.LoginDelayCap {
 		t.Errorf("password change waited %s, want a delay up to the cap", d)
+	}
+}
+
+// TestBusyAnswersSayWhenToRetry: every "busy, try again" answer carries a
+// Retry-After of config.BusyRetryAfter; the setup page that needs a
+// restart does not.
+func TestBusyAnswersSayWhenToRetry(t *testing.T) {
+	want := strconv.Itoa(int(config.BusyRetryAfter / time.Second))
+	check := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		wantStatus(t, w, http.StatusServiceUnavailable)
+		wantContains(t, w.Body.String(), msgBusy)
+		if got := w.Header().Get("Retry-After"); got != want {
+			t.Errorf("%s: Retry-After = %q, want %q", name, got, want)
+		}
+	}
+	noSlot := auth.NewHasher(testHashParams, 0, time.Millisecond) // every hash is refused
+
+	e := newTestEnv(t)
+	e.srv.hasher = noSlot
+	check("sign-in", login(e, testUsername, testPassword))
+	check("password change", e.post("/account/password", url.Values{"current": {testPassword},
+		"password": {"a brand new password"}, "password2": {"a brand new password"}}))
+	e.srv.cfg.Signup = config.SignupOpen
+	check("sign-up", e.post("/signup", url.Values{"username": {"erin"}, "password": {testPassword},
+		"password2": {testPassword}}, anonymous))
+
+	// An attempt whose turn does not come in time is busy too: the first
+	// attempt holds the name's turn (its delay blocks) while another tries.
+	e2 := newTestEnv(t)
+	entered, block := make(chan struct{}), make(chan struct{})
+	e2.srv.throttle = auth.NewThrottle(auth.ThrottleParams{Free: 0, Step: time.Second, Cap: time.Second,
+		MaxWaiting: config.LoginMaxWaiting, TurnWait: time.Millisecond, TrackedNames: 10,
+		Sleep: func(context.Context, time.Duration) error {
+			entered <- struct{}{}
+			<-block
+			return nil
+		}})
+	done := make(chan struct{})
+	go func() { defer close(done); login(e2, testUsername, "wrong password!") }()
+	<-entered
+	check("turn not in time", login(e2, testUsername, testPassword))
+	close(block)
+	<-done
+
+	u, token := unclaimedEnv(t)
+	u.srv.hasher = noSlot
+	check("setup", u.post("/setup", setupForm(token, "admin", testPassword, testPassword), anonymous))
+	u.srv.setup.Store(nil)
+	if w := u.get("/setup", anonymous); w.Header().Get("Retry-After") != "" {
+		t.Errorf("setup without a code: Retry-After = %q, want none", w.Header().Get("Retry-After"))
 	}
 }

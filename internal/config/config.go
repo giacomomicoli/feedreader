@@ -197,6 +197,9 @@ const (
 	// HashWait is how long an attempt waits for a free slot before it is
 	// answered "busy, try again".
 	HashWait = 5 * time.Second
+	// BusyRetryAfter is the Retry-After sent with every "busy, try
+	// again" answer to a sign-in, sign-up, setup or password change.
+	BusyRetryAfter = 5 * time.Second
 
 	// LoginFreeFailures is how many wrong passwords in a row a username
 	// gets before its attempts are delayed.
