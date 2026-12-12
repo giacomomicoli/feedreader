@@ -78,7 +78,7 @@
 </aside>
 {{end}}
 
-{{/* The global video transcript switch: a checkbox and Save, which works
+{{/* The account's own video transcript switch: a checkbox and Save, which works
      without JavaScript; htmx swaps the form for the answer. */}}
 {{define "transcripts-setting"}}
 <form class="setting-switch" id="transcripts-setting" method="post" action="/settings/transcripts" hx-post="/settings/transcripts" hx-target="this" hx-swap="outerHTML">

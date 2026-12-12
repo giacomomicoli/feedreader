@@ -825,8 +825,9 @@ type UserStore interface {
 	// queued at at); a pending one is made due at at and counts as queued
 	// at at, its attempts kept. The pause after a refusal still applies
 	// (NextTranscript). It returns ErrNotFound when the entry does not exist
-	// and ErrConflict when its transcript was fetched already.
-	RequestTranscript(ctx context.Context, entryID int64, at time.Time) error
+	// and ErrConflict when its transcript was fetched already, and ErrLimit
+	// when the user already has maxQueued other transcripts queued.
+	RequestTranscript(ctx context.Context, entryID int64, at time.Time, maxQueued int) error
 
 	// --- Settings ---
 

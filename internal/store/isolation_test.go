@@ -97,7 +97,7 @@ func newIsolationFixture(t *testing.T) *isolationFixture {
 	mustSources(t, s, fx.digest.ID, DigestSources{FolderIDs: []int64{fx.folder.ID}, FeedIDs: []int64{fx.feed.ID}, TagIDs: []int64{fx.tag.ID}})
 	mustNoErr(t, s.SetDigestIngest(ctx, fx.digest.ID, 420, true))
 	mustNoErr(t, s.SetTranscriptsSetting(ctx, true, t0))
-	mustNoErr(t, s.RequestTranscript(ctx, fx.transcriptEntry, t0))
+	mustNoErr(t, s.RequestTranscript(ctx, fx.transcriptEntry, t0, 100))
 	mustNoErr(t, s.SetFavourite(ctx, fx.entry, true))
 
 	// User 2 has a library of its own to aim user 1's ids at.
@@ -204,7 +204,7 @@ func TestIsolation_WritesToAnotherUsersRowsChangeNothing(t *testing.T) {
 		"SetDigestSources own with foreign tag": func() error {
 			return u2.SetDigestSources(ctx, fx.u2Digest.ID, DigestSources{TagIDs: []int64{fx.tag.ID}}, offered())
 		},
-		"RequestTranscript":  func() error { return u2.RequestTranscript(ctx, fx.entry, t0) },
+		"RequestTranscript":  func() error { return u2.RequestTranscript(ctx, fx.entry, t0, 100) },
 		"SetFeedTranscripts": func() error { return u2.SetFeedTranscripts(ctx, fx.feed.ID, false, t0) },
 	} {
 		if err := call(); !errors.Is(err, ErrNotFound) {
@@ -336,7 +336,7 @@ func TestIsolation_NamesURLsAndSettingsArePerUser(t *testing.T) {
 		t.Errorf("TranscriptsSetting as user 2 = %v, %v; want off", on, err)
 	}
 	early := entryID(t, s, same.ID, "v1")
-	mustNoErr(t, u2.RequestTranscript(ctx, early, t0.Add(-time.Hour)))
+	mustNoErr(t, u2.RequestTranscript(ctx, early, t0.Add(-time.Hour), 100))
 	job, ok, err := s.NextTranscript(ctx)
 	if err != nil || !ok || job.EntryID != fx.transcriptEntry || job.UserID != 1 {
 		t.Errorf("NextTranscript = %+v, %v, %v; want user 1's entry %d", job, ok, err, fx.transcriptEntry)

@@ -265,8 +265,17 @@ const requestTranscriptSQL = `INSERT INTO entry_transcripts (entry_id, status, q
 
 // RequestTranscript queues the entry's transcript as of at, due at once; see
 // Store.RequestTranscript.
-func (s *userDB) RequestTranscript(ctx context.Context, entryID int64, at time.Time) error {
+func (s *userDB) RequestTranscript(ctx context.Context, entryID int64, at time.Time, maxQueued int) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var queued int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM entry_transcripts t JOIN entries e ON e.id = t.entry_id
+			WHERE t.status = 'pending' AND t.entry_id <> ? AND e.feed_id IN (SELECT id FROM feeds WHERE user_id = ?)`,
+			entryID, s.uid).Scan(&queued); err != nil {
+			return err
+		}
+		if queued >= maxQueued {
+			return ErrLimit
+		}
 		res, err := tx.ExecContext(ctx, requestTranscriptSQL, at.Unix(), entryID, s.uid)
 		if err != nil {
 			return classify(err)

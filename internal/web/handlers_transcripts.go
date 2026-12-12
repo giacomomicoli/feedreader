@@ -17,7 +17,7 @@ import (
 
 // Video transcripts in the UI: the status line and "Fetch transcript"
 // button under the entry drawer's tabs, the lazily loaded Transcription
-// tab, the global switch at the bottom of the sidebar, and the per-source
+// tab, your account's switch at the bottom of the sidebar, and the per-source
 // switch on a YouTube feed's settings page. Every text is plain and
 // escaped by html/template; nothing here is ever template.HTML.
 
@@ -222,6 +222,9 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		refusal = "Not queued: transcripts are off for this entry."
 	case errors.Is(reqErr, store.ErrConflict):
 		refusal = "Not queued: the transcript is already fetched."
+	case errors.Is(reqErr, store.ErrLimit):
+		refusal = fmt.Sprintf("Not queued: you already have %d transcripts waiting. Try again when some are done.",
+			config.MaxQueuedTranscriptsPerUser)
 	default:
 		s.fail(w, r, fmt.Errorf("request transcript of entry %d: %w", id, reqErr))
 		return
@@ -255,11 +258,11 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 
 func entryHref(id int64) string { return "/entries/" + strconv.FormatInt(id, 10) }
 
-// transcriptsSettingView is the global switch at the bottom of the
+// transcriptsSettingView is the account's own switch at the bottom of the
 // sidebar.
 type transcriptsSettingView struct {
 	Allowed bool // FR_TRANSCRIPTS
-	On      bool // the global setting
+	On      bool // the user's own setting
 	Note    string
 	Saved   bool
 	Error   string
@@ -278,7 +281,7 @@ func newTranscriptsSetting(allowed, on bool) *transcriptsSettingView {
 	return v
 }
 
-// handleTranscriptsSetting turns the global transcript switch on or off
+// handleTranscriptsSetting turns the signed-in user's transcript switch on or off
 // (POST /settings/transcripts, checkbox "transcripts"): the switch again
 // plus the sidebar counts for htmx, a 303 to the home page otherwise.
 // Turning it on while FR_TRANSCRIPTS=false is refused (409).
@@ -348,7 +351,7 @@ func newFeedTranscripts(f store.Feed, sw sched.TranscriptSwitches) *feedTranscri
 	case !sw.Server:
 		v.Note = "On for this source, but transcripts are disabled on this server (FR_TRANSCRIPTS=false)."
 	case !sw.Global:
-		v.Note = "On for this source, but video transcripts are off globally (bottom of the sidebar)."
+		v.Note = "On for this source, but your video transcripts are off (bottom of the sidebar)."
 	default:
 		v.Note = "On: new videos of this source get their transcript."
 	}

@@ -234,6 +234,10 @@ const (
 	MaxFoldersPerUser = 200
 	MaxTagsPerUser    = 1000
 	MaxDigestsPerUser = 50
+	// MaxQueuedTranscriptsPerUser bounds a user's queued transcripts when
+	// they ask for one by hand: the queue is shared and served one video at
+	// a time, so one account cannot push everyone else's back by days.
+	MaxQueuedTranscriptsPerUser = 100
 )
 
 // Signup modes (FR_SIGNUP): who may create an account.

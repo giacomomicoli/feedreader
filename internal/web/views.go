@@ -460,7 +460,7 @@ type sidebarView struct {
 	// section: listed apart so they can still be opened, renamed or deleted.
 	EmptyFolders []folderNav
 	HasFeeds     bool
-	// Transcripts is the global transcript switch; nil on error pages.
+	// Transcripts is the user's own transcript switch; nil on error pages.
 	Transcripts *transcriptsSettingView
 	// Account is the signed-in user; nil on pages without one.
 	Account *accountView
@@ -493,7 +493,7 @@ type sidebarData struct {
 	digests []store.Digest
 	tags    []store.Tag
 	counts  store.UnreadCounts
-	// transcripts is the global transcript switch (nil when not loaded).
+	// transcripts is the user's own transcript switch (nil when not loaded).
 	transcripts *transcriptsSettingView
 }
 

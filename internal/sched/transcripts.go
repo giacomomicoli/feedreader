@@ -25,12 +25,12 @@ import (
 // one.
 //
 // Three switches must all be on: cfg.Transcripts (FR_TRANSCRIPTS, the
-// server's kill switch), the global setting (store.TranscriptsSetting,
+// server's kill switch), the user's own setting (store.TranscriptsSetting,
 // changed with SetTranscripts) and the source's own (store.FeedTranscripts,
 // changed with SetFeedTranscripts). They are checked when a poll queues
 // (the store reads the two stored ones in the poll's transaction) and each
 // time the worker picks a job (the queue skips sources switched off; with
-// the server's or the global switch off the worker does not read the queue
+// the server's switch off the worker does not read the queue
 // at all). Turning a switch off freezes the queue; turning it on (the
 // server's too, noticed at the worker's start) never queues the entries
 // stored meanwhile, and counts the queued ones' age from then.
@@ -136,7 +136,7 @@ const maxTranscriptDue = max(config.MaxBackoff, config.TranscriptRecheckDelay)
 // the worker waits for it, or for a poll that queues a new one; with
 // nothing queued it waits for a poll only, so it makes no request unless
 // new videos were found (or the user asked for one). While the server's
-// switch or the global setting is off it reads no queue and waits until a
+// switch is off it reads no queue and waits until a
 // switch changes; the videos of a source switched off are skipped. Each outcome is logged in one line. A request cut
 // short by ctx records nothing: the video is fetched after the next start.
 // Store errors are logged and retried; an outcome that cannot be stored
@@ -155,7 +155,7 @@ func (s *Scheduler) RunTranscripts(ctx context.Context, t Transcriber) error {
 		"max_attempts", config.TranscriptMaxAttempts, "retry_delay", config.TranscriptRetryDelay,
 		"recheck_delay", config.TranscriptRecheckDelay, "max_queued", config.TranscriptMaxQueued)
 	// The server's switch thaws the queue when it was off at the last start,
-	// as the global setting does when turned back on: the videos frozen
+	// as a user's setting does when turned back on: the videos frozen
 	// meanwhile are not given up on for having waited.
 	// No job is picked until that is recorded: the record is retried
 	// storeRetryDelay apart until it succeeds or ctx ends.
@@ -519,7 +519,8 @@ func (s *Scheduler) SetFeedTranscripts(ctx context.Context, userID, feedID int64
 // due at once, and wakes the worker. It returns ErrNotAVideo unless the
 // entry is a video of a YouTube feed, ErrTranscriptsOff unless all three
 // switches are on for it, and the store's errors (ErrNotFound, ErrConflict
-// when the transcript was fetched already). The request goes through the
+// when the transcript was fetched already, ErrLimit when the user has
+// config.MaxQueuedTranscriptsPerUser others queued). The request goes through the
 // queue: it waits for config.TranscriptDelay after the previous request and
 // for the end of a refusal's pause like any other, so pressing the button
 // again and again cannot make requests faster.
@@ -539,7 +540,7 @@ func (s *Scheduler) RequestTranscript(ctx context.Context, userID, entryID int64
 	if !w.On() {
 		return ErrTranscriptsOff
 	}
-	if err := us.RequestTranscript(ctx, entryID, s.now()); err != nil {
+	if err := us.RequestTranscript(ctx, entryID, s.now(), config.MaxQueuedTranscriptsPerUser); err != nil {
 		return err
 	}
 	s.signalTranscripts()
