@@ -251,11 +251,17 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if nameErr != nil {
 		key = "" // every malformed name shares one budget
 	}
-	if wait := s.throttle.Reserve(key, s.now()); wait > 0 {
-		s.renderAuth(w, r, http.StatusTooManyRequests, loginView(name,
-			"Too many wrong passwords for this username. Try again in "+waitText(wait)+"."))
-		return
+	// Attempts for one name take turns and, after a few wrong passwords,
+	// wait a little; the right password always gets in.
+	done, err := s.throttle.Enter(ctx, key)
+	if err != nil {
+		if errors.Is(err, auth.ErrBusy) {
+			s.renderAuth(w, r, http.StatusServiceUnavailable, loginView(name, msgBusy))
+		}
+		return // otherwise the client went away
 	}
+	verdict := auth.None
+	defer func() { done(verdict) }()
 	var u store.User
 	if nameErr == nil && len(pw) <= config.PasswordMaxBytes {
 		var err error
@@ -279,13 +285,14 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		verdict = auth.Wrong
 		// A hash of the name, never the name: people type passwords into
 		// the username field.
 		s.log.Info("sign-in failed", "name_hash", nameHash(key))
 		s.renderAuth(w, r, http.StatusUnauthorized, loginView(name, "Wrong username or password."))
 		return
 	}
-	s.throttle.Succeed(key)
+	verdict = auth.Right
 	if rehash {
 		if h, err := s.hasher.Hash(ctx, pw); err == nil {
 			if err := s.store.SetPassword(ctx, u.ID, h); err != nil {
@@ -324,4 +331,12 @@ func waitText(d time.Duration) string {
 func nameHash(name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return hex.EncodeToString(sum[:4])
+}
+
+// newLoginThrottle returns the sign-in throttle with the config.Login*
+// values; sleep nil sleeps for real (tests record the delays).
+func newLoginThrottle(sleep func(context.Context, time.Duration) error) *auth.Throttle {
+	return auth.NewThrottle(auth.ThrottleParams{Free: config.LoginFreeFailures, Step: config.LoginDelayStep,
+		Cap: config.LoginDelayCap, MaxWaiting: config.LoginMaxWaiting, TurnWait: config.LoginTurnWait,
+		TrackedNames: config.LoginTrackedNames, Sleep: sleep})
 }

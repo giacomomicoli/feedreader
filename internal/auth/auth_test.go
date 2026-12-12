@@ -112,73 +112,146 @@ func TestRules(t *testing.T) {
 	}
 }
 
-func TestThrottle(t *testing.T) {
-	th := NewThrottle(2, time.Minute, 3)
-	t0 := time.Unix(1_000_000, 0)
-	// Each reservation counts as a failure until Succeed: two are free,
-	// the third arms a 1s wait for the fourth.
-	for i := range 3 {
-		if d := th.Reserve("a", t0); d != 0 {
-			t.Fatalf("reservation %d: wait %s, want 0", i+1, d)
-		}
+// sleeps records the delays a Throttle asks for, without sleeping.
+type sleeps struct {
+	mu sync.Mutex
+	d  []time.Duration
+}
+
+func (s *sleeps) sleep(_ context.Context, d time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.d = append(s.d, d)
+	return nil
+}
+
+func (s *sleeps) last() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.d[len(s.d)-1]
+}
+
+func testThrottle(rec *sleeps) *Throttle {
+	return NewThrottle(ThrottleParams{Free: 2, Step: 250 * time.Millisecond, Cap: 3 * time.Second,
+		MaxWaiting: 2, TurnWait: time.Second, TrackedNames: 3, Sleep: rec.sleep})
+}
+
+func attempt(t *testing.T, th *Throttle, name string, ok bool) {
+	t.Helper()
+	done, err := th.Enter(t.Context(), name)
+	if err != nil {
+		t.Fatalf("Enter(%s): %v", name, err)
 	}
-	if d := th.Reserve("a", t0); d != time.Second {
-		t.Errorf("fourth attempt: wait %s, want 1s", d)
-	}
-	// A refused attempt is not counted: once the wait is over, one more
-	// goes ahead and doubles it.
-	t1 := t0.Add(time.Second)
-	if d := th.Reserve("a", t1); d != 0 {
-		t.Errorf("after the wait: %s, want 0", d)
-	}
-	if d := th.Reserve("a", t1); d != 2*time.Second {
-		t.Errorf("next wait %s, want 2s", d)
-	}
-	for i := range 20 {
-		th.Reserve("a", t1.Add(time.Duration(i+1)*time.Hour))
-	}
-	if d := th.Reserve("a", t1.Add(20*time.Hour)); d != time.Minute {
-		t.Errorf("many failures: wait %s, want the 1m cap", d)
-	}
-	if d := th.Reserve("b", t0); d != 0 {
-		t.Errorf("another name waits %s", d)
-	}
-	th.Succeed("a")
-	if d := th.Reserve("a", t0); d != 0 {
-		t.Errorf("after success: wait %s", d)
-	}
-	for _, n := range []string{"w", "x", "y", "z"} {
-		th.Reserve(n, t0)
-	}
-	if len(th.names) != 3 || th.lru.Len() != 3 {
-		t.Errorf("tracked names = %d, want the cap 3", len(th.names))
+	if ok {
+		done(Right)
+	} else {
+		done(Wrong)
 	}
 }
 
-// TestThrottle_ConcurrentAttemptsGetOneTry: once the free attempts are used
-// and the wait is over, a burst of simultaneous attempts lets exactly one
-// through: the reservation is checked and armed in one step.
-func TestThrottle_ConcurrentAttemptsGetOneTry(t *testing.T) {
-	th := NewThrottle(2, time.Minute, 10)
-	t0 := time.Unix(1_000_000, 0)
-	for range 3 {
-		th.Reserve("a", t0)
+// TestThrottle_DelayGrowsToTheCapAndNeverRefuses: past the free failures
+// each attempt waits longer, doubling up to the cap, and always goes ahead
+// after it; a right password clears the count.
+func TestThrottle_DelayGrowsToTheCapAndNeverRefuses(t *testing.T) {
+	rec := &sleeps{}
+	th := testThrottle(rec)
+	var got []time.Duration
+	for range 9 {
+		attempt(t, th, "a", false)
+		got = append(got, rec.last())
 	}
-	t1 := t0.Add(time.Second)
-	var through atomic.Int32
+	want := []time.Duration{0, 0, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second,
+		3 * time.Second, 3 * time.Second, 3 * time.Second}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("attempt %d waited %s, want %s (all: %v)", i+1, got[i], want[i], got)
+		}
+	}
+	attempt(t, th, "b", false)
+	if d := rec.last(); d != 0 {
+		t.Errorf("another name waited %s", d)
+	}
+	// An attempt whose password was not checked changes nothing.
+	if done, err := th.Enter(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	} else {
+		done(None)
+	}
+	attempt(t, th, "a", false)
+	if d := rec.last(); d != 3*time.Second {
+		t.Errorf("after an unchecked attempt: waited %s, want the cap still", d)
+	}
+	attempt(t, th, "a", true) // the right password, after the cap
+	if d := rec.last(); d != 3*time.Second {
+		t.Errorf("right password waited %s, want the cap", d)
+	}
+	attempt(t, th, "a", false)
+	if d := rec.last(); d != 0 {
+		t.Errorf("after success: waited %s, want 0", d)
+	}
+	for _, n := range []string{"w", "x", "y", "z"} {
+		attempt(t, th, n, false)
+	}
+	if len(th.names) > 3 || th.lru.Len() > 3 {
+		t.Errorf("tracked names = %d, want at most 3", len(th.names))
+	}
+}
+
+// TestThrottle_OneAttemptAtATimePerName: simultaneous attempts for one
+// name take turns (each after its delay), so no two password checks for it
+// run at once; at most MaxWaiting wait, the rest are refused as busy
+// without a check. Other names are not held up.
+func TestThrottle_OneAttemptAtATimePerName(t *testing.T) {
+	th := testThrottle(&sleeps{})
+	var active, maxActive, checked, busy atomic.Int32
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for range 300 {
+	for range 50 {
 		wg.Go(func() {
 			<-start
-			if th.Reserve("a", t1) == 0 {
-				through.Add(1)
+			done, err := th.Enter(context.Background(), "a")
+			if errors.Is(err, ErrBusy) {
+				busy.Add(1)
+				return
 			}
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			n := active.Add(1)
+			for {
+				m := maxActive.Load()
+				if n <= m || maxActive.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			time.Sleep(5 * time.Millisecond) // the password check
+			active.Add(-1)
+			checked.Add(1)
+			done(Wrong)
 		})
 	}
 	close(start)
 	wg.Wait()
-	if n := through.Load(); n != 1 {
-		t.Errorf("%d of 300 simultaneous attempts went ahead, want 1", n)
+	if maxActive.Load() != 1 {
+		t.Errorf("%d checks for one name ran at once, want 1", maxActive.Load())
 	}
+	if checked.Load()+busy.Load() != 50 || busy.Load() == 0 {
+		t.Errorf("checked %d, busy %d", checked.Load(), busy.Load())
+	}
+	// A turn that does not come in time is refused as busy.
+	hold, err := th.Enter(context.Background(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th.p.TurnWait = 20 * time.Millisecond
+	if _, err := th.Enter(context.Background(), "c"); !errors.Is(err, ErrBusy) {
+		t.Errorf("Enter while the turn is held past TurnWait: %v, want ErrBusy", err)
+	}
+	if done, err := th.Enter(context.Background(), "d"); err != nil {
+		t.Errorf("another name is held up: %v", err)
+	} else {
+		done(Right)
+	}
+	hold(Wrong)
 }

@@ -204,6 +204,35 @@ type testEnv struct {
 	res    *fakeResolver
 	srv    *server
 	h      http.Handler
+	delays *delays // the sign-in throttle's delays, recorded instead of slept
+}
+
+// delays records the sign-in throttle's delays without sleeping.
+type delays struct {
+	mu sync.Mutex
+	d  []time.Duration
+}
+
+func (d *delays) sleep(_ context.Context, dur time.Duration) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.d = append(d.d, dur)
+	return nil
+}
+
+func (d *delays) last() time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.d) == 0 {
+		return 0
+	}
+	return d.d[len(d.d)-1]
+}
+
+func (d *delays) all() []time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]time.Duration(nil), d.d...)
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -223,7 +252,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("new server: %v", err)
 	}
 	srv.hasher = auth.NewHasher(testHashParams, 2, time.Second)
-	e := &testEnv{t: t, st: st, sched: fs, res: fr, srv: srv, h: srv.handler()}
+	rec := &delays{}
+	srv.throttle = newLoginThrottle(rec.sleep)
+	e := &testEnv{t: t, st: st, sched: fs, res: fr, srv: srv, h: srv.handler(), delays: rec}
 	e.owner = e.addAccount(1, testUsername, testPassword)
 	e.cookie = e.sessionCookie(e.owner.ID)
 	return e

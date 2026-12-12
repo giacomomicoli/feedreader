@@ -357,11 +357,15 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess, _ := sessionOf(ctx)
 	key := sess.user.Username
-	if wait := s.throttle.Reserve(key, s.now()); wait > 0 {
-		s.renderAccount(w, r, http.StatusTooManyRequests, accountPageView{
-			Error: "Too many wrong passwords. Try again in " + waitText(wait) + "."})
+	done, err := s.throttle.Enter(ctx, key)
+	if err != nil {
+		if errors.Is(err, auth.ErrBusy) {
+			s.renderAccount(w, r, http.StatusServiceUnavailable, accountPageView{Error: msgBusy})
+		}
 		return
 	}
+	verdict := auth.None
+	defer func() { done(verdict) }()
 	cur := r.PostForm.Get("current")
 	if len(cur) > config.PasswordMaxBytes {
 		cur = cur[:config.PasswordMaxBytes]
@@ -376,10 +380,11 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		verdict = auth.Wrong
 		s.renderAccount(w, r, http.StatusUnauthorized, accountPageView{Error: "The current password is wrong."})
 		return
 	}
-	s.throttle.Succeed(key)
+	verdict = auth.Right
 	pw := r.PostForm.Get("password")
 	if err := auth.CheckPassword(pw); err != nil {
 		s.renderAccount(w, r, http.StatusUnprocessableEntity, accountPageView{Error: "New password: " + err.Error()})

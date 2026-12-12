@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
@@ -97,16 +96,19 @@ func TestAuth_WrongPasswordIsGenericAndThrottled(t *testing.T) {
 	if strings.Contains(logs.String(), "nobody") || strings.Contains(logs.String(), "wrong password") {
 		t.Errorf("the log names the attempt:\n%s", logs)
 	}
-	for range config.LoginFreeFailures {
-		login(e, testUsername, "wrong password!")
+	// Wrong passwords slow the name down; they never stop the right one.
+	for range config.LoginFreeFailures + 3 {
+		wantStatus(t, login(e, testUsername, "wrong password!"), http.StatusUnauthorized)
 	}
-	w := login(e, testUsername, testPassword)
-	wantStatus(t, w, http.StatusTooManyRequests)
-	if cookieNamed(w, sessionCookiePlain) != nil {
-		t.Error("a throttled sign-in set a cookie")
+	if d := e.delays.last(); d == 0 || d > config.LoginDelayCap {
+		t.Errorf("delay after many failures = %s, want between 0 and the cap", d)
 	}
+	wantStatus(t, login(e, testUsername, testPassword), http.StatusSeeOther)
 	// Another username is not affected.
 	wantStatus(t, login(e, "nobody2", "wrong password!"), http.StatusUnauthorized)
+	if d := e.delays.last(); d != 0 {
+		t.Errorf("another name waited %s", d)
+	}
 }
 
 func TestAuth_SignInRehashesOldCosts(t *testing.T) {
@@ -314,35 +316,57 @@ func TestSetup_WithoutACodeAsksForARestart(t *testing.T) {
 	wantStatus(t, e.post("/setup", setupForm("", "admin", testPassword, testPassword), anonymous), http.StatusForbidden)
 }
 
-// TestAuth_ConcurrentWrongSignInsGetOnePasswordCheck: with the free
-// attempts used and the wait over, a burst of simultaneous wrong sign-ins
-// for one username has its password checked once (401); the rest are
-// refused before any hashing (429).
-func TestAuth_ConcurrentWrongSignInsGetOnePasswordCheck(t *testing.T) {
+// TestAuth_NoUsernameLockout is the review's repro: wrong passwords for a
+// username, then a burst of them at once, then the right one. The right
+// password signs in after at most config.LoginDelayCap; the burst ran no
+// two password checks for the name at once (the throttle's own test), and
+// its overflow is refused as busy without a check.
+func TestAuth_NoUsernameLockout(t *testing.T) {
 	e := newTestEnv(t)
-	t0 := time.Now()
-	e.srv.now = func() time.Time { return t0 }
-	for range config.LoginFreeFailures + 1 {
-		login(e, testUsername, "wrong password!")
+	bob := e.addAccount(2, "bob", testPassword)
+	for range 7 {
+		wantStatus(t, login(e, "bob", "wrong password!"), http.StatusUnauthorized)
 	}
-	e.srv.now = func() time.Time { return t0.Add(time.Second) }
-	var checked, refused atomic.Int32
 	var wg sync.WaitGroup
+	var other atomic.Int32
 	start := make(chan struct{})
 	for range 40 {
 		wg.Go(func() {
 			<-start
-			switch login(e, testUsername, "wrong password!").Code {
-			case http.StatusUnauthorized:
-				checked.Add(1)
-			case http.StatusTooManyRequests:
-				refused.Add(1)
+			switch login(e, "bob", "wrong password!").Code {
+			case http.StatusUnauthorized, http.StatusServiceUnavailable:
+			default:
+				other.Add(1)
 			}
 		})
 	}
 	close(start)
 	wg.Wait()
-	if checked.Load() != 1 || refused.Load() != 39 {
-		t.Errorf("checked %d, refused %d; want 1 and 39", checked.Load(), refused.Load())
+	if other.Load() != 0 {
+		t.Errorf("%d burst answers were neither 401 nor 503", other.Load())
+	}
+	w := login(e, "bob", testPassword)
+	wantStatus(t, w, http.StatusSeeOther)
+	if cookieNamed(w, sessionCookiePlain) == nil {
+		t.Fatal("no session for the right password")
+	}
+	if d := e.delays.last(); d > config.LoginDelayCap {
+		t.Errorf("the right password waited %s, more than the cap %s", d, config.LoginDelayCap)
+	}
+	for _, d := range e.delays.all() {
+		if d > config.LoginDelayCap {
+			t.Fatalf("an attempt waited %s, more than the cap", d)
+		}
+	}
+	// The same holds for the Account page's current-password check.
+	bc := e.sessionCookie(bob.ID)
+	form := url.Values{"current": {"wrong password!"}, "password": {"a brand new password"}, "password2": {"a brand new password"}}
+	for range 9 {
+		wantStatus(t, e.post("/account/password", form, asUser(bc)), http.StatusUnauthorized)
+	}
+	form.Set("current", testPassword)
+	wantStatus(t, e.post("/account/password", form, asUser(bc)), http.StatusOK)
+	if d := e.delays.last(); d == 0 || d > config.LoginDelayCap {
+		t.Errorf("password change waited %s, want a delay up to the cap", d)
 	}
 }

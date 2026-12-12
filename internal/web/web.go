@@ -139,7 +139,7 @@ func newServer(d Deps) (*server, error) {
 		now:         time.Now,
 		loc:         time.Local,
 		hasher:      auth.NewHasher(auth.DefaultParams, config.HashSlots, config.HashWait),
-		throttle:    auth.NewThrottle(config.LoginFreeFailures, config.LoginMaxDelay, config.LoginTrackedNames),
+		throttle:    newLoginThrottle(nil),
 		refreshAll:  newRateLimiter(config.RefreshAllBurst, config.RefreshAllEvery),
 		refreshFeed: newRateLimiter(config.RefreshFeedBurst, config.RefreshFeedEvery),
 		addChecks:   newRateLimiter(config.AddChecksBurst, config.AddChecksEvery),

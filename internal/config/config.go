@@ -199,12 +199,18 @@ const (
 	HashWait = 5 * time.Second
 
 	// LoginFreeFailures is how many wrong passwords in a row a username
-	// may get before each further attempt must wait.
+	// gets before its attempts are delayed.
 	LoginFreeFailures = 5
-	// LoginMaxDelay caps that wait, which doubles with each failure.
-	// There is no lockout: anyone can type a username, and a lockout
-	// would let them lock its owner out.
-	LoginMaxDelay = 15 * time.Minute
+	// LoginDelayStep is the first delay; each further wrong password in a
+	// row doubles it, up to LoginDelayCap. After the delay the attempt
+	// always goes ahead: there is no lockout.
+	LoginDelayStep = 250 * time.Millisecond
+	LoginDelayCap  = 3 * time.Second
+	// Attempts for one username take turns, one password check at a time.
+	// LoginMaxWaiting attempts may wait for their turn, each at most
+	// LoginTurnWait; more are refused as busy.
+	LoginMaxWaiting = 4
+	LoginTurnWait   = 15 * time.Second
 	// LoginTrackedNames bounds the usernames whose failures are kept in
 	// memory, so random names cannot grow it.
 	LoginTrackedNames = 10_000
