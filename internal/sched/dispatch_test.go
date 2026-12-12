@@ -224,6 +224,27 @@ func TestStagger_SpreadsOverdueFeedsEvenlyInDueOrder(t *testing.T) {
 	}
 }
 
+// TestStagger_LeavesAManualRefreshDue: Run starts before its startup
+// stagger, so a Refresh all clicked in between must not be spread across the
+// stagger window like feeds that were merely overdue.
+func TestStagger_LeavesAManualRefreshDue(t *testing.T) {
+	st := openStore(t)
+	var feeds []store.Feed
+	for i := range config.DefaultFetchWorkers {
+		feeds = append(feeds, addFeed(t, st, fmt.Sprintf("https://f%d.example/feed", i), t0.Add(time.Hour)))
+	}
+	overdue := addFeed(t, st, "https://overdue.example/feed", t0.Add(-time.Hour))
+	s := newClockedScheduler(t, st, staticFetcher(nil, errors.New("no fetch expected")), newClock(t0))
+	mustNoErr(t, s.RefreshAll(t.Context(), 1))
+	mustNoErr(t, s.stagger(t.Context()))
+
+	for i, f := range append(feeds, overdue) {
+		if got := getFeed(t, st, f.ID).NextFetchAt; got.After(t0) {
+			t.Errorf("refreshed feed %d: next fetch +%s, want due now", i, got.Sub(t0))
+		}
+	}
+}
+
 func TestRun_FetchesAFeedWhenItFallsDue(t *testing.T) {
 	st := openStore(t)
 	// Due in 0.5–1.5 s (the store keeps whole seconds): not due at startup.

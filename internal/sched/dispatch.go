@@ -239,7 +239,8 @@ func (s *Scheduler) safePoll(ctx context.Context, f store.Feed, manual *manualRe
 
 // stagger spreads the feeds that are overdue at startup evenly across
 // config.StartupStagger, in next_fetch_at order, so they do not all fire at
-// once. The first one stays due immediately. Feeds scheduled
+// once. The first one stays due immediately; a feed a Refresh click has
+// already made due is left alone. Feeds scheduled
 // further ahead than the scheduler ever sets (see rescheduleFuture) count as
 // overdue.
 func (s *Scheduler) stagger(ctx context.Context) error {
@@ -247,9 +248,17 @@ func (s *Scheduler) stagger(ctx context.Context) error {
 	if err := s.rescheduleFuture(ctx, now); err != nil {
 		return err
 	}
-	due, err := s.st.DueFeeds(ctx, now)
+	all, err := s.st.DueFeeds(ctx, now)
 	if err != nil {
 		return fmt.Errorf("sched: stagger: %w", err)
+	}
+	// Run starts before this pass, so a Refresh click may already have made
+	// some feeds due: those stay due now.
+	due := all[:0]
+	for _, f := range all {
+		if !s.manualPending(f) {
+			due = append(due, f)
+		}
 	}
 	for i, at := range staggerTimes(now, len(due), config.StartupStagger) {
 		err := s.st.SetNextFetch(ctx, due[i].ID, at)
