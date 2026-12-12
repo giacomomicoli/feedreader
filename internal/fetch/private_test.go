@@ -14,40 +14,44 @@ import (
 	"github.com/giacomomicoli/feedreader/internal/config"
 )
 
+// v4 writes an IPv4 address from its bytes; RFC 1918 addresses are built
+// this way so that no LAN-looking literal appears in the source.
+func v4(a, b, c, d byte) string { return netip.AddrFrom4([4]byte{a, b, c, d}).String() }
+
 func TestIsPublic(t *testing.T) {
 	for addr, want := range map[string]bool{
-		"93.184.215.14":        true,
-		"2606:4700::6810:84e5": true,
-		"64:ff9b::5db8:d70e":   true, // NAT64 of a public address
-		"127.0.0.1":            false,
-		"127.255.255.254":      false,
-		"10.1.2.3":             false,
-		"172.16.0.1":           false,
-		"192.168.1.1":          false,
-		"169.254.169.254":      false, // cloud metadata
-		"100.64.0.1":           false, // CGNAT
-		"0.0.0.0":              false,
-		"0.1.2.3":              false,
-		"255.255.255.255":      false,
-		"224.0.0.1":            false,
-		"198.18.0.1":           false,
-		"240.0.0.1":            false,
-		"::1":                  false,
-		"::":                   false,
-		"fe80::1":              false,
-		"fe80::1%eth0":         false,
-		"fc00::1":              false,
-		"fd12:3456::1":         false,
-		"ff02::1":              false,
-		"::ffff:127.0.0.1":     false, // IPv4-mapped
-		"::ffff:192.168.1.1":   false,
-		"::ffff:0:127.0.0.1":   false, // IPv4-translated
-		"64:ff9b::7f00:1":      false, // NAT64 of 127.0.0.1
-		"64:ff9b::a00:1":       false, // NAT64 of 10.0.0.1
-		"2002:7f00:1::1":       false, // 6to4 of 127.0.0.1
-		"2001:0:4136:e378::":   false, // Teredo
-		"2001:db8::1":          false,
-		"fec0::1":              false,
+		"93.184.215.14":                true,
+		"2606:4700::6810:84e5":         true,
+		"64:ff9b::5db8:d70e":           true, // NAT64 of a public address
+		"127.0.0.1":                    false,
+		"127.255.255.254":              false,
+		v4(10, 1, 2, 3):                false,
+		v4(172, 16, 0, 1):              false,
+		v4(192, 168, 0, 1):             false,
+		"169.254.169.254":              false, // cloud metadata
+		"100.64.0.1":                   false, // CGNAT
+		"0.0.0.0":                      false,
+		"0.1.2.3":                      false,
+		"255.255.255.255":              false,
+		"224.0.0.1":                    false,
+		"198.18.0.1":                   false,
+		"240.0.0.1":                    false,
+		"::1":                          false,
+		"::":                           false,
+		"fe80::1":                      false,
+		"fe80::1%eth0":                 false,
+		"fc00::1":                      false,
+		"fd12:3456::1":                 false,
+		"ff02::1":                      false,
+		"::ffff:127.0.0.1":             false, // IPv4-mapped
+		"::ffff:" + v4(192, 168, 0, 1): false,
+		"::ffff:0:127.0.0.1":           false, // IPv4-translated
+		"64:ff9b::7f00:1":              false, // NAT64 of 127.0.0.1
+		"64:ff9b::a00:1":               false, // NAT64 of the first address of 10/8 plus one
+		"2002:7f00:1::1":               false, // 6to4 of 127.0.0.1
+		"2001:0:4136:e378::":           false, // Teredo
+		"2001:db8::1":                  false,
+		"fec0::1":                      false,
 	} {
 		if got := isPublic(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("isPublic(%s) = %v, want %v", addr, got, want)

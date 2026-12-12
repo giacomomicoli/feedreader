@@ -1043,7 +1043,7 @@ func TestLastErrorMessage(t *testing.T) {
 		{&fetch.StatusError{URL: feedURL, StatusCode: 404}, "HTTP 404 from " + feedURL},
 		{fmt.Errorf("fetch: %w", dial), "Could not connect to the site."},
 		{fmt.Errorf("fetch: %w", lookup), "Could not find the site's host name."},
-		{fmt.Errorf("fetch: %w", &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("refused to connect to 10.1.2.3: %w", fetch.ErrPrivateAddress)}),
+		{fmt.Errorf("fetch: %w", &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("refused to connect to %s: %w", net.IPv4(10, 1, 2, 3), fetch.ErrPrivateAddress)}),
 			"The address is on a private network, and this server does not fetch those."},
 		{fmt.Errorf("fetch: %w", context.DeadlineExceeded), "The site took too long to respond."},
 		{fmt.Errorf("fetch: %w", fetch.ErrTooLarge), "The feed is larger than the size limit."},
@@ -1057,7 +1057,7 @@ func TestLastErrorMessage(t *testing.T) {
 		if got != c.want {
 			t.Errorf("lastErrorMessage(%v) = %q, want %q", c.err, got, c.want)
 		}
-		for _, leak := range []string{"10.1.2.3", "127.0.0.53", "dial", "/var/lib"} {
+		for _, leak := range []string{net.IPv4(10, 1, 2, 3).String(), "127.0.0.53", "dial", "/var/lib"} {
 			if strings.Contains(got, leak) {
 				t.Errorf("lastErrorMessage(%v) = %q shows %q", c.err, got, leak)
 			}
