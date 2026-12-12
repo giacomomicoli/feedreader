@@ -39,6 +39,11 @@ stored becomes its data. Migration 0008 gives every row an owner.
 - The transcript switch at the bottom of the sidebar is now each user's
   own. `FR_TRANSCRIPTS` and `FR_YOUTUBE_FALLBACK` stay server-wide.
 
+### Security
+
+- Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052 in `net/http`.
+
 ## [1.0.0-beta.1] - 2026-11-06
 
 First beta: feature-complete for 1.0.0, which follows once it has run in
