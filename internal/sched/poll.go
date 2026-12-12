@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -160,7 +161,7 @@ func (s *Scheduler) pollWith(ctx context.Context, f store.Feed, manual *manualRe
 			return s.checkStored(ctx, f, next, err)
 		}
 		s.log.Error("could not store fetched entries", "feed", f.ID, "err", err)
-		return s.recordFailure(ctx, f, manual, started, fetchedAt, base, fmt.Errorf("could not save entries: %w", err))
+		return s.recordFailure(ctx, f, manual, started, fetchedAt, base, fmt.Errorf("%w: %w", errSaveEntries, err))
 	}
 	s.logPolled(f, res.StatusCode, inserted, took, scheduled)
 	if queueTranscripts && inserted > 0 {
@@ -264,7 +265,7 @@ func (s *Scheduler) recordFailure(ctx context.Context, f store.Feed, manual *man
 	}
 	ra := retryAfter(cause)
 	capped := cappedFailure(f, cause)
-	msg := failureMessage(cause)
+	msg := lastErrorMessage(cause)
 	// schedule returns the next poll and the hold for the feed's row cur.
 	schedule := func(cur store.Feed) (next, hold time.Time) {
 		ingest := s.ingestAfterPoll(ctx, cur, started)
@@ -282,7 +283,7 @@ func (s *Scheduler) recordFailure(ctx context.Context, f store.Feed, manual *man
 	warned := false
 	warn := func(next time.Time) {
 		warned = true
-		s.log.Warn("feed fetch failed", "feed", f.ID, "url", redact(f.URL), "err", msg, "took", fetchedAt.Sub(started),
+		s.log.Warn("feed fetch failed", "feed", f.ID, "url", redact(f.URL), "err", failureMessage(cause), "took", fetchedAt.Sub(started),
 			"manual", manual != nil, "consecutive_failures", f.ErrorCount+boolInt(manual == nil), "next_fetch", next)
 	}
 	err := s.writeFeed(ctx, f, func(cur store.Feed) error {
@@ -404,6 +405,41 @@ func retryFloor(next, fetchedAt time.Time, ra time.Duration) time.Time {
 		return floor
 	}
 	return next
+}
+
+// errSaveEntries marks a failure to store a fetched document.
+var errSaveEntries = errors.New("could not save entries")
+
+// lastErrorMessage is the last error stored for a feed and shown to its
+// user: a plain description for transport failures, whose own text can
+// carry the addresses the server resolved or dialled and its resolver's
+// address. An HTTP status and a document that is not a feed keep their
+// text (failureMessage). The full error goes to the log.
+func lastErrorMessage(err error) string {
+	var se *fetch.StatusError
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &se):
+		return failureMessage(se)
+	case errors.Is(err, fetch.ErrPrivateAddress):
+		return "The address is on a private network, and this server does not fetch those."
+	case errors.Is(err, fetch.ErrTooLarge):
+		return "The feed is larger than the size limit."
+	case errors.Is(err, fetch.ErrRedirects):
+		return "Too many redirects, or a redirect loop."
+	case errors.Is(err, fetch.ErrScheme):
+		return "Redirected to a URL that is not http or https."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The site took too long to respond."
+	case errors.Is(err, errSaveEntries):
+		return "The new entries could not be saved."
+	case errors.As(err, &dnsErr):
+		return "Could not find the site's host name."
+	case errors.As(err, &netErr):
+		return "Could not connect to the site."
+	}
+	return failureMessage(err)
 }
 
 // failureMessage turns a poll error into the short, single-line last_error

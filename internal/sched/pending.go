@@ -109,7 +109,7 @@ func (s *Scheduler) subscribePending(ctx context.Context, userID int64, sub Subs
 		FetchedAt:      failedAt,
 		NextFetchAt:    next(store.Feed{FolderID: sub.FolderID}),
 		InitialPending: true,
-		LastError:      failureMessage(cause),
+		LastError:      lastErrorMessage(cause),
 	}
 	s.idGuard.Lock()
 	feed, err = s.st.ForUser(userID).CreateFeed(ctx, nf, nil, 0)

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -312,7 +314,7 @@ func TestPoll_EveryKindOfFailureIsRecordedWithBackoff(t *testing.T) {
 		{"503 Retry-After is capped", nil, &fetch.StatusError{URL: feedURL, StatusCode: 503, RetryAfter: 30 * config.MaxBackoff}, "HTTP 503", config.MaxBackoff},
 		{"500 short Retry-After keeps the backoff", nil, &fetch.StatusError{URL: feedURL, StatusCode: 500, RetryAfter: time.Minute}, "HTTP 500", firstBackoff},
 		{"network", nil, fmt.Errorf("fetch %s: dial tcp: connection refused", feedURL), "connection refused", firstBackoff},
-		{"timeout", nil, fmt.Errorf("fetch %s: %w", feedURL, context.DeadlineExceeded), "deadline exceeded", firstBackoff},
+		{"timeout", nil, fmt.Errorf("fetch %s: %w", feedURL, context.DeadlineExceeded), "took too long", firstBackoff},
 		{"body over the size cap", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrTooLarge), "size limit", firstBackoff},
 		{"redirect loop", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrRedirects), "redirect", firstBackoff},
 		{"malformed XML", ok(feedURL, []byte("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>x</ti")), nil, "parse", firstBackoff},
@@ -1023,5 +1025,42 @@ func TestPoll_UnstoredOutcomeLogsNoPolledLine(t *testing.T) {
 				t.Error("the store error was not logged")
 			}
 		})
+	}
+}
+
+// TestLastErrorMessage: what every user sees as a source's last error says
+// what went wrong in plain words, never the transport's own text (resolved
+// addresses, the resolver's address, dial details).
+func TestLastErrorMessage(t *testing.T) {
+	dial := &url.Error{Op: "Get", URL: "http://feed.example/rss", Err: &net.OpError{Op: "dial", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.IPv4(10, 1, 2, 3), Port: 80}, Err: errors.New("connection refused")}}
+	lookup := &url.Error{Op: "Get", URL: "http://feed.example/rss", Err: &net.DNSError{Err: "no such host",
+		Name: "feed.example", Server: "127.0.0.53:53", IsNotFound: true}}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fetch.StatusError{URL: feedURL, StatusCode: 404}, "HTTP 404 from " + feedURL},
+		{fmt.Errorf("fetch: %w", dial), "Could not connect to the site."},
+		{fmt.Errorf("fetch: %w", lookup), "Could not find the site's host name."},
+		{fmt.Errorf("fetch: %w", &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("refused to connect to 10.1.2.3: %w", fetch.ErrPrivateAddress)}),
+			"The address is on a private network, and this server does not fetch those."},
+		{fmt.Errorf("fetch: %w", context.DeadlineExceeded), "The site took too long to respond."},
+		{fmt.Errorf("fetch: %w", fetch.ErrTooLarge), "The feed is larger than the size limit."},
+		{fmt.Errorf("fetch: %w", fetch.ErrRedirects), "Too many redirects, or a redirect loop."},
+		{fmt.Errorf("fetch: %w", fetch.ErrScheme), "Redirected to a URL that is not http or https."},
+		{fmt.Errorf("%w: %w", errSaveEntries, errors.New("database is locked (5) at /var/lib/x.db")),
+			"The new entries could not be saved."},
+		{fmt.Errorf("parse: %w", parse.ErrNotAFeed), "parse: " + parse.ErrNotAFeed.Error()},
+	} {
+		got := lastErrorMessage(c.err)
+		if got != c.want {
+			t.Errorf("lastErrorMessage(%v) = %q, want %q", c.err, got, c.want)
+		}
+		for _, leak := range []string{"10.1.2.3", "127.0.0.53", "dial", "/var/lib"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("lastErrorMessage(%v) = %q shows %q", c.err, got, leak)
+			}
+		}
 	}
 }
