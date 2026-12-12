@@ -124,6 +124,7 @@ func (s *Scheduler) pollWith(ctx context.Context, f store.Feed, manual *manualRe
 
 	doc, err := parse.Parse(res.Body, res.ContentType, cmp.Or(res.FinalURL, f.URL))
 	if err != nil {
+		err = fmt.Errorf("%w: %w", errParseFeed, err)
 		if redirected {
 			err = fmt.Errorf("moved permanently to %s: %w", redact(res.PermanentURL), err)
 		}
@@ -410,11 +411,25 @@ func retryFloor(next, fetchedAt time.Time, ra time.Duration) time.Time {
 // errSaveEntries marks a failure to store a fetched document.
 var errSaveEntries = errors.New("could not save entries")
 
-// lastErrorMessage is the last error stored for a feed and shown to its
-// user: a plain description for transport failures, whose own text can
-// carry the addresses the server resolved or dialled and its resolver's
-// address. An HTTP status and a document that is not a feed keep their
-// text (failureMessage). The full error goes to the log.
+// errParseFeed marks a fetched document that could not be parsed.
+var errParseFeed = errors.New("could not parse the feed")
+
+// The stored last errors: plain sentences that name no address, resolver,
+// path or other internal detail.
+const (
+	msgNotAFeed   = "The address does not serve an RSS, Atom or JSON feed."
+	msgMalformed  = "The feed is malformed and could not be read."
+	msgTooComplex = "The feed is too deeply nested or has too many elements."
+	msgNoResponse = "The site sent no response."
+	msgGeneric    = "The feed could not be fetched."
+)
+
+// lastErrorMessage is the short, plain text stored as a feed's last error
+// and shown to its owner. It maps each known kind of failure to a sentence
+// and everything else to msgGeneric, never passing an error's own text
+// through: that can carry a dialled or resolver address. HTTP statuses keep
+// their wording (the 429 backoff reads it back, see stored429). The full
+// error goes only to the log.
 func lastErrorMessage(err error) string {
 	var se *fetch.StatusError
 	var dnsErr *net.DNSError
@@ -434,12 +449,20 @@ func lastErrorMessage(err error) string {
 		return "The site took too long to respond."
 	case errors.Is(err, errSaveEntries):
 		return "The new entries could not be saved."
+	case errors.Is(err, parse.ErrNotAFeed):
+		return msgNotAFeed
+	case errors.Is(err, parse.ErrFeedTooComplex):
+		return msgTooComplex
+	case errors.Is(err, errParseFeed):
+		return msgMalformed
+	case errors.Is(err, errNoResult):
+		return msgNoResponse
 	case errors.As(err, &dnsErr):
 		return "Could not find the site's host name."
 	case errors.As(err, &netErr):
 		return "Could not connect to the site."
 	}
-	return failureMessage(err)
+	return msgGeneric
 }
 
 // failureMessage turns a poll error into the short, single-line last_error

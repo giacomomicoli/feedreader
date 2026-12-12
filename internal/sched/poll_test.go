@@ -313,13 +313,14 @@ func TestPoll_EveryKindOfFailureIsRecordedWithBackoff(t *testing.T) {
 		{"429 honours Retry-After", nil, &fetch.StatusError{URL: feedURL, StatusCode: 429, RetryAfter: longRetry}, "HTTP 429", longRetry},
 		{"503 Retry-After is capped", nil, &fetch.StatusError{URL: feedURL, StatusCode: 503, RetryAfter: 30 * config.MaxBackoff}, "HTTP 503", config.MaxBackoff},
 		{"500 short Retry-After keeps the backoff", nil, &fetch.StatusError{URL: feedURL, StatusCode: 500, RetryAfter: time.Minute}, "HTTP 500", firstBackoff},
-		{"network", nil, fmt.Errorf("fetch %s: dial tcp: connection refused", feedURL), "connection refused", firstBackoff},
+		{"network", nil, fmt.Errorf("fetch %s: %w", feedURL, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}), "Could not connect", firstBackoff},
+		{"unknown failure", nil, fmt.Errorf("fetch %s: something unforeseen", feedURL), msgGeneric, firstBackoff},
 		{"timeout", nil, fmt.Errorf("fetch %s: %w", feedURL, context.DeadlineExceeded), "took too long", firstBackoff},
 		{"body over the size cap", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrTooLarge), "size limit", firstBackoff},
 		{"redirect loop", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrRedirects), "redirect", firstBackoff},
-		{"malformed XML", ok(feedURL, []byte("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>x</ti")), nil, "parse", firstBackoff},
-		{"HTML instead of a feed", ok(feedURL, htmlPage), nil, parse.ErrNotAFeed.Error(), firstBackoff},
-		{"fetcher returned nothing", nil, nil, errNoResult.Error(), firstBackoff},
+		{"malformed XML", ok(feedURL, []byte("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>x</ti")), nil, msgMalformed, firstBackoff},
+		{"HTML instead of a feed", ok(feedURL, htmlPage), nil, msgNotAFeed, firstBackoff},
+		{"fetcher returned nothing", nil, nil, msgNoResponse, firstBackoff},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -688,7 +689,7 @@ func TestPoll_PermanentRedirectToANonFeedKeepsTheStoredURL(t *testing.T) {
 	if got.URL != feedURL {
 		t.Errorf("feed URL = %q after a redirect to a page that is not a feed, want %q kept", got.URL, feedURL)
 	}
-	if got.ErrorCount != 1 || !strings.Contains(got.LastError, parse.ErrNotAFeed.Error()) {
+	if got.ErrorCount != 1 || got.LastError != msgNotAFeed {
 		t.Errorf("error_count %d, last_error %q; want 1 and the parse error", got.ErrorCount, got.LastError)
 	}
 	clock.Set(got.NextFetchAt)
@@ -1051,7 +1052,15 @@ func TestLastErrorMessage(t *testing.T) {
 		{fmt.Errorf("fetch: %w", fetch.ErrScheme), "Redirected to a URL that is not http or https."},
 		{fmt.Errorf("%w: %w", errSaveEntries, errors.New("database is locked (5) at /var/lib/x.db")),
 			"The new entries could not be saved."},
-		{fmt.Errorf("parse: %w", parse.ErrNotAFeed), "parse: " + parse.ErrNotAFeed.Error()},
+		{fmt.Errorf("moved permanently to http://x: %w", parse.ErrNotAFeed), msgNotAFeed},
+		{fmt.Errorf("%w: %w", errParseFeed, errors.New("XML syntax error on line 1")), msgMalformed},
+		{fmt.Errorf("%w: %w", errParseFeed, fmt.Errorf("%w: 10001 elements", parse.ErrFeedTooComplex)), msgTooComplex},
+		{errNoResult, msgNoResponse},
+		// Anything not mapped above gets the generic message, never its own
+		// text, whatever it carries.
+		{fmt.Errorf("fetch https://feed.example/rss: http: server gave HTTP response to HTTPS client"), msgGeneric},
+		{fmt.Errorf("fetch: dial tcp %s:443: some new failure", net.IPv4(10, 1, 2, 3)), msgGeneric},
+		{errors.New("database is locked (5) at /var/lib/x.db"), msgGeneric},
 	} {
 		got := lastErrorMessage(c.err)
 		if got != c.want {

@@ -153,7 +153,7 @@ func (s *Scheduler) pollFallback(ctx context.Context, f store.Feed, manual *manu
 			return s.checkStored(ctx, f, next, err), true
 		}
 		s.log.Error("could not store fetched entries", "feed", f.ID, "err", err)
-		return s.recordFailure(ctx, f, manual, started, fetchedAt, base, fmt.Errorf("could not save entries: %w", err)), true
+		return s.recordFailure(ctx, f, manual, started, fetchedAt, base, fmt.Errorf("%w: %w", errSaveEntries, err)), true
 	}
 	var status int
 	if se := (*fetch.StatusError)(nil); errors.As(cause, &se) {
