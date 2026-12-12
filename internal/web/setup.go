@@ -68,7 +68,14 @@ func (s *server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.store.ClaimFirstUser(ctx, name, pwHash)
 	if errors.Is(err, store.ErrConflict) {
-		s.redirect(w, r, "/login") // claimed by a concurrent request
+		// Either a concurrent request claimed the account, or another
+		// account has this name (after -reset-admin, or with open
+		// sign-up). In the second case the code stays valid.
+		if un, uerr := s.store.Unclaimed(ctx); uerr == nil && un {
+			s.renderAuth(w, r, http.StatusConflict, setupView(username, "That username is taken. Choose another."))
+			return
+		}
+		s.redirect(w, r, "/login")
 		return
 	}
 	if err != nil {

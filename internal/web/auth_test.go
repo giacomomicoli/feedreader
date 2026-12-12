@@ -286,6 +286,25 @@ func TestSetup_WrongCodesDoNotBlockTheRightOne(t *testing.T) {
 	wantStatus(t, e.post("/setup", setupForm(token, "admin", testPassword, testPassword), anonymous), http.StatusSeeOther)
 }
 
+// TestSetup_TakenUsernameIsExplainedAndTheCodeStaysValid: after
+// -reset-admin (or with open sign-up before setup) another account can
+// already have the chosen name. Setup says so, and the code still works
+// with another name.
+func TestSetup_TakenUsernameIsExplainedAndTheCodeStaysValid(t *testing.T) {
+	e, token := unclaimedEnv(t)
+	e.addAccount(2, "bob", testPassword)
+	w := e.post("/setup", setupForm(token, "Bob", testPassword, testPassword), anonymous)
+	wantStatus(t, w, http.StatusConflict)
+	wantContains(t, w.Body.String(), "That username is taken")
+	if cookieNamed(w, sessionCookiePlain) != nil {
+		t.Error("a refused setup started a session")
+	}
+	wantStatus(t, e.post("/setup", setupForm(token, "admin", testPassword, testPassword), anonymous), http.StatusSeeOther)
+	if u, _ := e.st.UserByID(context.Background(), 1); u.Username != "admin" {
+		t.Errorf("user 1 = %+v", u)
+	}
+}
+
 func TestSetup_WithoutACodeAsksForARestart(t *testing.T) {
 	e, _ := unclaimedEnv(t)
 	e.srv.setup.Store(nil)
