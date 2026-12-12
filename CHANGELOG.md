@@ -44,8 +44,12 @@ stored becomes its data. Migration 0008 gives every row an owner.
 
 - Query values in feed URLs are hidden in logs and error messages, like the
   userinfo already was.
-- A source's last error says what kind of failure it was, without the
-  addresses the server dialled or resolved.
+- A source's last error is a plain sentence saying what kind of failure it
+  was, never the underlying error text or the addresses the server dialled
+  or resolved.
+- Wrong passwords slow down sign-in for that username (up to 3 seconds per
+  attempt, one attempt at a time) instead of locking it out; "busy"
+  answers carry `Retry-After`.
 
 - Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and
   GO-2026-7052 in `net/http`.
