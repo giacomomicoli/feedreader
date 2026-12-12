@@ -113,6 +113,9 @@ func TestTranscriptDownload(t *testing.T) {
 	if h.Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("download served without nosniff")
 	}
+	if cc := h.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("download Cache-Control = %q, want no-store", cc)
+	}
 	wantContains(t, w.Body.String(), "# Episode two\n", "- Channel: Synthetic Channel\n",
 		"- Video: <https://www.youtube.com/watch?v=bcdefghijkl>\n", "- Transcript: en, auto-generated captions\n",
 		"\nHello \\& welcome\\\n\\<b>not bold\\</b> \"quoted\"\n\nSecond paragraph\n")

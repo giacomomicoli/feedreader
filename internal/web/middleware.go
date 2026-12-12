@@ -86,9 +86,12 @@ func writeInternalError(w http.ResponseWriter, r *http.Request) {
 }
 
 // securityHeaders sets the CSP and related headers on every response.
+// Nothing is cached unless a handler says otherwise (the fingerprinted
+// static files do): pages, downloads and redirects can hold a user's data.
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
