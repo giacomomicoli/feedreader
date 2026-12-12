@@ -251,7 +251,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if nameErr != nil {
 		key = "" // every malformed name shares one budget
 	}
-	if wait := s.throttle.Wait(key, s.now()); wait > 0 {
+	if wait := s.throttle.Reserve(key, s.now()); wait > 0 {
 		s.renderAuth(w, r, http.StatusTooManyRequests, loginView(name,
 			"Too many wrong passwords for this username. Try again in "+waitText(wait)+"."))
 		return
@@ -279,7 +279,6 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		s.throttle.Fail(key, s.now())
 		// A hash of the name, never the name: people type passwords into
 		// the username field.
 		s.log.Info("sign-in failed", "name_hash", nameHash(key))

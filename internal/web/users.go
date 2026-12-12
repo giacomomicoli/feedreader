@@ -310,7 +310,7 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess, _ := sessionOf(ctx)
 	key := sess.user.Username
-	if wait := s.throttle.Wait(key, s.now()); wait > 0 {
+	if wait := s.throttle.Reserve(key, s.now()); wait > 0 {
 		s.renderAccount(w, r, http.StatusTooManyRequests, accountPageView{
 			Error: "Too many wrong passwords. Try again in " + waitText(wait) + "."})
 		return
@@ -329,7 +329,6 @@ func (s *server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		s.throttle.Fail(key, s.now())
 		s.renderAccount(w, r, http.StatusUnauthorized, accountPageView{Error: "The current password is wrong."})
 		return
 	}

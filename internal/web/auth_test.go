@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
@@ -290,4 +293,37 @@ func TestSetup_WithoutACodeAsksForARestart(t *testing.T) {
 	wantStatus(t, w, http.StatusServiceUnavailable)
 	wantContains(t, w.Body.String(), "Restart the server")
 	wantStatus(t, e.post("/setup", setupForm("", "admin", testPassword, testPassword), anonymous), http.StatusForbidden)
+}
+
+// TestAuth_ConcurrentWrongSignInsGetOnePasswordCheck: with the free
+// attempts used and the wait over, a burst of simultaneous wrong sign-ins
+// for one username has its password checked once (401); the rest are
+// refused before any hashing (429).
+func TestAuth_ConcurrentWrongSignInsGetOnePasswordCheck(t *testing.T) {
+	e := newTestEnv(t)
+	t0 := time.Now()
+	e.srv.now = func() time.Time { return t0 }
+	for range config.LoginFreeFailures + 1 {
+		login(e, testUsername, "wrong password!")
+	}
+	e.srv.now = func() time.Time { return t0.Add(time.Second) }
+	var checked, refused atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 40 {
+		wg.Go(func() {
+			<-start
+			switch login(e, testUsername, "wrong password!").Code {
+			case http.StatusUnauthorized:
+				checked.Add(1)
+			case http.StatusTooManyRequests:
+				refused.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if checked.Load() != 1 || refused.Load() != 39 {
+		t.Errorf("checked %d, refused %d; want 1 and 39", checked.Load(), refused.Load())
+	}
 }

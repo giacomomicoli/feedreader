@@ -33,25 +33,20 @@ func NewThrottle(free int, max time.Duration, capNames int) *Throttle {
 	return &Throttle{free: free, max: max, cap: capNames, names: map[string]*list.Element{}, lru: list.New()}
 }
 
-// Wait returns how long name must still wait before its next attempt (0:
-// go ahead).
-func (t *Throttle) Wait(name string, now time.Time) time.Duration {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if e, ok := t.names[name]; ok {
-		if d := e.Value.(*failures).until.Sub(now); d > 0 {
-			return d
-		}
-	}
-	return 0
-}
-
-// Fail records a wrong password for name.
-func (t *Throttle) Fail(name string, now time.Time) {
+// Reserve is called before a password is checked. If name must still
+// wait, it returns how long, and the attempt is refused without being
+// counted. Otherwise it returns 0 and counts the attempt as a failure at
+// once, arming the next wait, so that simultaneous attempts cannot slip
+// in between the check and the count; a right password then calls
+// Succeed.
+func (t *Throttle) Reserve(name string, now time.Time) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.names[name]
 	if ok {
+		if d := e.Value.(*failures).until.Sub(now); d > 0 {
+			return d
+		}
 		t.lru.MoveToFront(e)
 	} else {
 		e = t.lru.PushFront(&failures{name: name})
@@ -68,9 +63,10 @@ func (t *Throttle) Fail(name string, now time.Time) {
 		d := time.Second << min(f.n-t.free-1, 30)
 		f.until = now.Add(min(d, t.max))
 	}
+	return 0
 }
 
-// Succeed forgets name's failures.
+// Succeed forgets name's failures, the reserved attempt's included.
 func (t *Throttle) Succeed(name string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -115,32 +115,70 @@ func TestRules(t *testing.T) {
 func TestThrottle(t *testing.T) {
 	th := NewThrottle(2, time.Minute, 3)
 	t0 := time.Unix(1_000_000, 0)
-	th.Fail("a", t0)
-	th.Fail("a", t0)
-	if d := th.Wait("a", t0); d != 0 {
-		t.Errorf("after the free failures: wait %s, want 0", d)
+	// Each reservation counts as a failure until Succeed: two are free,
+	// the third arms a 1s wait for the fourth.
+	for i := range 3 {
+		if d := th.Reserve("a", t0); d != 0 {
+			t.Fatalf("reservation %d: wait %s, want 0", i+1, d)
+		}
 	}
-	th.Fail("a", t0)
-	if d := th.Wait("a", t0); d != time.Second {
-		t.Errorf("third failure: wait %s, want 1s", d)
+	if d := th.Reserve("a", t0); d != time.Second {
+		t.Errorf("fourth attempt: wait %s, want 1s", d)
 	}
-	for range 20 {
-		th.Fail("a", t0)
+	// A refused attempt is not counted: once the wait is over, one more
+	// goes ahead and doubles it.
+	t1 := t0.Add(time.Second)
+	if d := th.Reserve("a", t1); d != 0 {
+		t.Errorf("after the wait: %s, want 0", d)
 	}
-	if d := th.Wait("a", t0); d != time.Minute {
+	if d := th.Reserve("a", t1); d != 2*time.Second {
+		t.Errorf("next wait %s, want 2s", d)
+	}
+	for i := range 20 {
+		th.Reserve("a", t1.Add(time.Duration(i+1)*time.Hour))
+	}
+	if d := th.Reserve("a", t1.Add(20*time.Hour)); d != time.Minute {
 		t.Errorf("many failures: wait %s, want the 1m cap", d)
 	}
-	if d := th.Wait("b", t0); d != 0 {
+	if d := th.Reserve("b", t0); d != 0 {
 		t.Errorf("another name waits %s", d)
 	}
 	th.Succeed("a")
-	if d := th.Wait("a", t0); d != 0 {
+	if d := th.Reserve("a", t0); d != 0 {
 		t.Errorf("after success: wait %s", d)
 	}
 	for _, n := range []string{"w", "x", "y", "z"} {
-		th.Fail(n, t0)
+		th.Reserve(n, t0)
 	}
 	if len(th.names) != 3 || th.lru.Len() != 3 {
 		t.Errorf("tracked names = %d, want the cap 3", len(th.names))
+	}
+}
+
+// TestThrottle_ConcurrentAttemptsGetOneTry: once the free attempts are used
+// and the wait is over, a burst of simultaneous attempts lets exactly one
+// through: the reservation is checked and armed in one step.
+func TestThrottle_ConcurrentAttemptsGetOneTry(t *testing.T) {
+	th := NewThrottle(2, time.Minute, 10)
+	t0 := time.Unix(1_000_000, 0)
+	for range 3 {
+		th.Reserve("a", t0)
+	}
+	t1 := t0.Add(time.Second)
+	var through atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 300 {
+		wg.Go(func() {
+			<-start
+			if th.Reserve("a", t1) == 0 {
+				through.Add(1)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if n := through.Load(); n != 1 {
+		t.Errorf("%d of 300 simultaneous attempts went ahead, want 1", n)
 	}
 }
