@@ -209,3 +209,27 @@ func TestYouTubeFallback(t *testing.T) {
 			YouTubeFallbackMaxIDs, YouTubeFallbackMaxVideos, YouTubeFallbackSpacing)
 	}
 }
+
+func TestSignup(t *testing.T) {
+	c, err := fromMap(map[string]string{})
+	if err != nil || c.Signup != SignupInvite {
+		t.Fatalf("default: Signup = %q, %v; want %q", c.Signup, err, SignupInvite)
+	}
+	c, err = fromMap(map[string]string{"FR_SIGNUP": "closed"})
+	if err != nil || c.Signup != SignupClosed {
+		t.Errorf("FR_SIGNUP=closed: Signup = %q, %v", c.Signup, err)
+	}
+	for _, v := range []string{"open", "Invite", " closed"} {
+		if _, err := fromMap(map[string]string{"FR_SIGNUP": v}); err == nil || !strings.Contains(err.Error(), "FR_SIGNUP") {
+			t.Errorf("FR_SIGNUP=%q: err = %v, want an error naming the variable", v, err)
+		}
+	}
+	// One hash holds Argon2MemoryKiB; the slots bound what sign-in attempts
+	// can allocate at once (well under 100 MiB).
+	if HashSlots < 1 || HashSlots*Argon2MemoryKiB > 100*1024 || Argon2MemoryKiB < 19*1024 || Argon2Time < 2 {
+		t.Errorf("hash cost: %d slots × %d KiB, t=%d", HashSlots, Argon2MemoryKiB, Argon2Time)
+	}
+	if SessionIdle > SessionMaxAge || SessionTouch >= SessionIdle || PasswordMinLen < 12 {
+		t.Errorf("session or password bounds out of order")
+	}
+}

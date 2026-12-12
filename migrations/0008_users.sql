@@ -13,7 +13,9 @@
 -- PHC string format, never a password.
 --
 -- sessions: signed-in browsers. token_hash is the SHA-256 of the random token
--- in the session cookie: the database never holds a usable token.
+-- in the session cookie: the database never holds a usable token. A session
+-- ends at expires_at, or earlier once seen_at (the last request, written at
+-- most every few minutes) is too old.
 --
 -- invites: single-use sign-up links an administrator creates. token_hash is
 -- the SHA-256 of the token in the link; the token itself is shown once and
@@ -54,6 +56,7 @@ CREATE TABLE sessions (
   token_hash  BLOB PRIMARY KEY,         -- SHA-256 of the cookie's token
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at  INTEGER NOT NULL,
+  seen_at     INTEGER NOT NULL,
   expires_at  INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX sessions_user    ON sessions(user_id);

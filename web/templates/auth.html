@@ -1,0 +1,55 @@
+{{/*
+  Signed-out pages: sign in, first-run setup and invite sign-up. They have
+  no sidebar and no htmx: plain forms that post and redirect.
+
+  The setup and invite links carry their token in the URL fragment
+  (#token), which browsers never send, so it reaches neither the request
+  log nor a reverse proxy's. static/token.js copies it into the form's
+  token field; without JavaScript the field is typed or pasted in.
+*/}}
+{{define "auth-layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · feedreader</title>
+<script src="{{asset "theme.js"}}"></script>
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "app.css"}}">
+{{if .Token}}<script src="{{asset "token.js"}}" defer></script>{{end}}
+</head>
+<body class="auth-body">
+<main class="auth-main">
+  <div class="auth-brand"><span class="brand-tile"><img class="logo-for-dark" src="{{asset "logo-dark-64.png"}}" alt="" width="30" height="30"><img class="logo-for-light" src="{{asset "logo-64.png"}}" alt="" width="30" height="30"></span>feedreader</div>
+  <section class="panel auth-panel" aria-labelledby="auth-heading">
+    <h1 class="page-title" id="auth-heading">{{.Heading}}</h1>
+    {{with .Intro}}<p class="field-note">{{.}}</p>{{end}}
+    {{if .Closed}}
+    <p>{{.Error}}</p>
+    {{else}}
+    <form class="stack" method="post" action="{{.Action}}">
+      {{if .Token}}
+      <label for="auth-token">{{.TokenLabel}}</label>
+      <input id="auth-token" name="token" type="password" required maxlength="128" autocomplete="off" spellcheck="false">
+      {{end}}
+      <label for="auth-username">Username</label>
+      <input id="auth-username" name="username" type="text" value="{{.Username}}" required maxlength="{{maxUsername}}" autocomplete="username" autocapitalize="none" spellcheck="false"{{if .NewAccount}} aria-describedby="auth-username-note"{{end}}>
+      {{if .NewAccount}}<p class="field-note" id="auth-username-note">Lower-case letters, digits, dot, dash or underscore.</p>{{end}}
+      <label for="auth-password">Password</label>
+      <input id="auth-password" name="password" type="password" required maxlength="{{maxPassword}}" autocomplete="{{if .NewAccount}}new-password{{else}}current-password{{end}}"{{if .NewAccount}} minlength="{{minPassword}}" aria-describedby="auth-password-note"{{end}}>
+      {{if .NewAccount}}
+      <p class="field-note" id="auth-password-note">At least {{minPassword}} characters.</p>
+      <label for="auth-password2">Repeat password</label>
+      <input id="auth-password2" name="password2" type="password" required maxlength="{{maxPassword}}" minlength="{{minPassword}}" autocomplete="new-password">
+      {{end}}
+      <p class="form-error" role="alert">{{.Error}}</p>
+      <div class="actions"><button class="btn btn-primary" type="submit">{{.Button}}</button></div>
+    </form>
+    {{end}}
+  </section>
+</main>
+</body>
+</html>
+{{end}}

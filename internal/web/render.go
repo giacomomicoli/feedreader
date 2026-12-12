@@ -62,10 +62,12 @@ func isHTMX(r *http.Request) bool {
 
 // writeHTML sends a fully rendered buffer. Rendering always happens into a
 // buffer first so that template errors can still produce a clean 500.
+// Pages show one user's data, so no cache (the browser's back-forward
+// cache after sign-out, a shared proxy) may keep them.
 func writeHTML(w http.ResponseWriter, status int, body *bytes.Buffer) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-cache")
+	h.Set("Cache-Control", "no-store")
 	h.Add("Vary", "HX-Request")
 	w.WriteHeader(status)
 	_, _ = body.WriteTo(w)
@@ -114,6 +116,9 @@ func (s *server) renderPageWith(w http.ResponseWriter, r *http.Request, status i
 	if !ok {
 		s.fail(w, r, fmt.Errorf("unknown page %q", page))
 		return
+	}
+	if sess, ok := sessionOf(r.Context()); ok {
+		sb.Account = &accountView{Username: sess.user.Username, IsAdmin: sess.user.IsAdmin}
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", layoutData{Title: title, Sidebar: sb, Main: main}); err != nil {

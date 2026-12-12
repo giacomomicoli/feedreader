@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
+	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
 	"github.com/giacomomicoli/feedreader/internal/sched"
@@ -69,6 +71,9 @@ type Deps struct {
 	Sched    Scheduler
 	Resolver Resolver
 	Log      *slog.Logger
+	// SetupToken is the digest of the one-time setup code (auth.Digest),
+	// set while the first account is unclaimed; nil otherwise.
+	SetupToken []byte
 	// AllowedHosts are the host names (FR_ALLOWED_HOSTS) the UI answers to
 	// besides localhost, IP literals and the host of Config.Listen, e.g. the
 	// site name of the reverse proxy in front of it. See checkHost.
@@ -89,6 +94,11 @@ type server struct {
 	// loc is the time zone of digest ingestion times, the server's local
 	// time zone (as the scheduler's); replaced in tests.
 	loc *time.Location
+
+	hasher   *auth.Hasher
+	throttle *auth.Throttle
+	claimed  atomic.Bool            // the first account is claimed (see unclaimed)
+	setup    atomic.Pointer[[]byte] // digest of the setup code; nil once used
 }
 
 // New returns the complete HTTP handler (routes, static files, security
@@ -114,9 +124,15 @@ func newServer(d Deps) (*server, error) {
 		hosts:    allowedHosts(d.Config.Listen, d.AllowedHosts),
 		now:      time.Now,
 		loc:      time.Local,
+		hasher:   auth.NewHasher(auth.DefaultParams, config.HashSlots, config.HashWait),
+		throttle: auth.NewThrottle(config.LoginFreeFailures, config.LoginMaxDelay, config.LoginTrackedNames),
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	if d.SetupToken != nil {
+		digest := d.SetupToken
+		s.setup.Store(&digest)
 	}
 	staticRoot, err := fs.Sub(assets.Static, "static")
 	if err != nil {
@@ -126,9 +142,12 @@ func newServer(d Deps) (*server, error) {
 		return nil, fmt.Errorf("web: %w", err)
 	}
 	funcs := template.FuncMap{
-		"asset":   s.static.url,
-		"maxName": func() int { return maxNameLen },
-		"maxURL":  func() int { return maxURLLen },
+		"asset":       s.static.url,
+		"maxName":     func() int { return maxNameLen },
+		"maxURL":      func() int { return maxURLLen },
+		"maxUsername": func() int { return config.UsernameMaxLen },
+		"maxPassword": func() int { return config.PasswordMaxBytes },
+		"minPassword": func() int { return config.PasswordMinLen },
 	}
 	if s.tmpl, err = newRenderer(assets.Templates, funcs); err != nil {
 		return nil, fmt.Errorf("web: %w", err)
@@ -142,6 +161,12 @@ func (s *server) handler() http.Handler {
 
 	mux.Handle("GET /static/", s.static)
 	mux.HandleFunc("GET /favicon.ico", s.static.favicon)
+	mux.HandleFunc("GET /login", s.handleLoginPage)
+	mux.HandleFunc("POST /login", s.handleLogin)
+	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("GET /setup", s.handleSetupPage)
+	mux.HandleFunc("POST /setup", s.handleSetup)
+
 	mux.HandleFunc("GET /{$}", s.handleHome)
 	mux.HandleFunc("GET /entries", s.handleEntries)
 	mux.HandleFunc("GET /entries/{id}", s.handleEntry)
@@ -192,7 +217,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/", s.handleNotFound)
 
 	var h http.Handler = mux
-	h = asOwner(h)
+	h = s.authenticate(h)
 	h = limitBody(h)
 	h = s.crossOrigin(h)
 	h = s.checkHost(h)

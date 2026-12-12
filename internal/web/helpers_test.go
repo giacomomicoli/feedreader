@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
 	"github.com/giacomomicoli/feedreader/internal/sched"
@@ -194,12 +195,14 @@ type user1Store struct {
 
 // testEnv is a server backed by a real SQLite store in a temp dir.
 type testEnv struct {
-	t     *testing.T
-	st    user1Store
-	sched *fakeSched
-	res   *fakeResolver
-	srv   *server
-	h     http.Handler
+	t      *testing.T
+	owner  store.User
+	cookie *http.Cookie // user 1's session
+	st     user1Store
+	sched  *fakeSched
+	res    *fakeResolver
+	srv    *server
+	h      http.Handler
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -218,8 +221,70 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
-	return &testEnv{t: t, st: st, sched: fs, res: fr, srv: srv, h: srv.handler()}
+	srv.hasher = auth.NewHasher(testHashParams, 2, time.Second)
+	e := &testEnv{t: t, st: st, sched: fs, res: fr, srv: srv, h: srv.handler()}
+	e.owner = e.addAccount(1, testUsername, testPassword)
+	e.cookie = e.sessionCookie(e.owner.ID)
+	return e
 }
+
+// testHashParams keeps password hashing fast in tests; the production
+// costs are checked in internal/config.
+var testHashParams = auth.Params{Time: 1, MemoryKiB: 64, Threads: 1}
+
+const (
+	testUsername = "owner"
+	testPassword = "correct horse battery"
+)
+
+// addAccount claims user 1 (id 1) or adds another user, with password.
+func (e *testEnv) addAccount(id int64, username, password string) store.User {
+	e.t.Helper()
+	ctx := context.Background()
+	h, err := e.srv.hasher.Hash(ctx, password)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if id == 1 {
+		u, err := e.st.ClaimFirstUser(ctx, username, h)
+		if err != nil {
+			e.t.Fatalf("claim: %v", err)
+		}
+		return u
+	}
+	_, digest, _ := auth.NewToken()
+	now := time.Now()
+	if _, err := e.st.CreateInvite(ctx, digest, 1, now, now.Add(time.Hour), 100); err != nil {
+		e.t.Fatalf("invite: %v", err)
+	}
+	u, err := e.st.RedeemInvite(ctx, digest, username, h, now, 100)
+	if err != nil {
+		e.t.Fatalf("redeem: %v", err)
+	}
+	return u
+}
+
+// sessionCookie signs userID in and returns the session cookie.
+func (e *testEnv) sessionCookie(userID int64) *http.Cookie {
+	e.t.Helper()
+	tok, digest, _ := auth.NewToken()
+	now := time.Now()
+	if err := e.st.CreateSession(context.Background(), digest, userID, now, now.Add(time.Hour), 100); err != nil {
+		e.t.Fatalf("session: %v", err)
+	}
+	return &http.Cookie{Name: sessionCookiePlain, Value: tok}
+}
+
+// asUser makes a request as the user of cookie c instead of the owner.
+func asUser(c *http.Cookie) reqOpt {
+	return func(r *http.Request) {
+		r.Header.Del("Cookie")
+		r.AddCookie(c)
+	}
+}
+
+// anonymous makes a request without a session.
+func anonymous(r *http.Request) { r.Header.Del("Cookie") }
 
 // makeEntries builds n entries, the newest last, published hourly up to
 // two hours ago.
@@ -310,6 +375,7 @@ func (e *testEnv) do(method, target string, form url.Values, opts ...reqOpt) *ht
 	}
 	r := httptest.NewRequest(method, target, body)
 	r.Host = testHost
+	r.AddCookie(e.cookie)
 	if form != nil {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -391,3 +457,32 @@ func loadMoreURL(body string) string {
 }
 
 func idStr(id int64) string { return fmt.Sprint(id) }
+
+// dump renders every user-data row, to show that a request changed
+// nothing.
+func (s user1Store) dump(t *testing.T) string {
+	t.Helper()
+	var sb strings.Builder
+	ctx := context.Background()
+	for _, uid := range []int64{1, 2} {
+		us := s.ForUser(uid)
+		folders, err := us.ListFolders(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		feeds, err := us.ListFeeds(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags, err := us.ListTags(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := us.ListEntries(ctx, store.ListQuery{Scope: store.Scope{Kind: store.ScopeAll}, Limit: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&sb, "user %d: %+v\n%+v\n%+v\n%+v\n", uid, folders, feeds, tags, page.Entries)
+	}
+	return sb.String()
+}

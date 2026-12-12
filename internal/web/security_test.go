@@ -289,6 +289,7 @@ func TestStoreFailureIsGeneric500WithoutDetails(t *testing.T) {
 	for _, opts := range [][]reqOpt{nil, {htmx}} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Host = testHost
+		r.AddCookie(e.cookie)
 		for _, o := range opts {
 			o(r)
 		}
@@ -439,6 +440,7 @@ func TestHTMXSwapsOnlyErrorsTheAppRetargets(t *testing.T) {
 		"500": func() *httptest.ResponseRecorder {
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
 			r.Host = testHost
+			r.AddCookie(f.cookie)
 			htmx(r)
 			w := httptest.NewRecorder()
 			broken.handler().ServeHTTP(w, r)

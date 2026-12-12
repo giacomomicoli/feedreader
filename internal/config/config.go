@@ -173,6 +173,70 @@ const (
 	YouTubeFallbackAddTimeout = 30 * time.Second
 )
 
+// Accounts: sign-in, sessions, invites and per-user caps.
+const (
+	// UsernameMaxLen is the longest username, which is lower case
+	// [a-z0-9._-] only (no look-alike characters in the user list).
+	UsernameMaxLen = 32
+	// PasswordMinLen is the shortest password, in characters; there are
+	// no composition rules.
+	PasswordMinLen = 12
+	// PasswordMaxBytes bounds the password input hashed on every attempt.
+	PasswordMaxBytes = 1024
+
+	// Argon2Time, Argon2MemoryKiB and Argon2Threads are the argon2id cost
+	// of a new password hash (OWASP's minimum for argon2id). A stored hash
+	// with other parameters is rehashed at the next sign-in.
+	Argon2Time      = 2
+	Argon2MemoryKiB = 19 * 1024
+	Argon2Threads   = 1
+	// HashSlots is how many password hashes may run at once; each holds
+	// Argon2MemoryKiB of memory, so this bounds what unauthenticated
+	// sign-in attempts can make the server allocate.
+	HashSlots = 2
+	// HashWait is how long an attempt waits for a free slot before it is
+	// answered "busy, try again".
+	HashWait = 5 * time.Second
+
+	// LoginFreeFailures is how many wrong passwords in a row a username
+	// may get before each further attempt must wait.
+	LoginFreeFailures = 5
+	// LoginMaxDelay caps that wait, which doubles with each failure.
+	// There is no lockout: anyone can type a username, and a lockout
+	// would let them lock its owner out.
+	LoginMaxDelay = 15 * time.Minute
+	// LoginTrackedNames bounds the usernames whose failures are kept in
+	// memory, so random names cannot grow it.
+	LoginTrackedNames = 10_000
+
+	// SessionMaxAge is the longest a sign-in lasts.
+	SessionMaxAge = 30 * 24 * time.Hour
+	// SessionIdle ends a session left unused that long.
+	SessionIdle = 7 * 24 * time.Hour
+	// SessionTouch is how often a session's last-seen time is written.
+	SessionTouch = 5 * time.Minute
+	// SessionPurgeInterval is how often expired sessions are deleted.
+	SessionPurgeInterval = 1 * time.Hour
+	// MaxSessionsPerUser keeps a user's newest sign-ins only.
+	MaxSessionsPerUser = 10
+
+	// InviteTTL is how long an invite link can be used.
+	InviteTTL = 7 * 24 * time.Hour
+	// MaxOpenInvites is how many unused, unexpired invites an
+	// administrator may have at once.
+	MaxOpenInvites = 20
+	// MaxUsers caps the accounts on one server.
+	MaxUsers = 50
+)
+
+// Signup modes (FR_SIGNUP): who may create an account.
+const (
+	// SignupInvite: through an invite link from an administrator.
+	SignupInvite = "invite"
+	// SignupClosed: nobody; invite links are refused and none can be made.
+	SignupClosed = "closed"
+)
+
 // Config is the runtime configuration.
 type Config struct {
 	Listen              string        // FR_LISTEN
@@ -198,6 +262,9 @@ type Config struct {
 	// default). Set to false, a failing feed is only retried. See the
 	// YouTube fallback constants.
 	YouTubeFallback bool
+	// Signup says who may create an account (FR_SIGNUP): SignupInvite (the
+	// default) or SignupClosed.
+	Signup string
 }
 
 // DefaultUserAgent returns "<app-name>/<version> (+<repo-url>)".
@@ -218,6 +285,7 @@ func Default() Config {
 		LogLevel:            slog.LevelInfo,
 		Transcripts:         true,
 		YouTubeFallback:     true,
+		Signup:              SignupInvite,
 	}
 }
 
@@ -299,6 +367,13 @@ func fromMap(vals map[string]string) (Config, error) {
 		} else {
 			c.YouTubeFallback = b
 		}
+	}
+	switch v := vals["FR_SIGNUP"]; v {
+	case "":
+	case SignupInvite, SignupClosed:
+		c.Signup = v
+	default:
+		errs = append(errs, fmt.Errorf("FR_SIGNUP: must be %s or %s", SignupInvite, SignupClosed))
 	}
 	for h := range strings.SplitSeq(vals["FR_ALLOWED_HOSTS"], ",") {
 		if h = strings.TrimSpace(h); h != "" {

@@ -462,10 +462,19 @@ type sidebarView struct {
 	HasFeeds     bool
 	// Transcripts is the global transcript switch; nil on error pages.
 	Transcripts *transcriptsSettingView
+	// Account is the signed-in user; nil on pages without one.
+	Account *accountView
 	// Unavailable is set on error pages rendered without database access:
 	// the digest, tag and subscription lists are omitted rather than shown
 	// empty.
 	Unavailable bool
+}
+
+// accountView is the signed-in user, shown under the sidebar with the
+// sign-out button.
+type accountView struct {
+	Username string
+	IsAdmin  bool
 }
 
 // countsView holds every out-of-band sidebar update sent after an action

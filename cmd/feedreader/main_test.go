@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -190,6 +191,88 @@ func TestRun_ServesUntilCancelledThenShutsDownCleanly(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "feedreader.db")); err != nil {
 		t.Errorf("database not created in the data directory: %v", err)
+	}
+}
+
+var setupRE = regexp.MustCompile(`(http://\S+)/setup#(\S+)`)
+
+// startForSetup runs the program on dataDir with FR_LOG_LEVEL=error and
+// returns its stderr, its base URL from the setup link (empty when none
+// was printed before the timeout) and a stop function.
+func startForSetup(t *testing.T, dataDir string) (logs *syncBuffer, base, token string, stop func()) {
+	t.Helper()
+	cfgFile := filepath.Join(t.TempDir(), "feedreader.env")
+	cfgText := "FR_DATA_DIR=" + dataDir + "\nFR_LISTEN=127.0.0.1:0\nFR_LOG_LEVEL=error\n"
+	if err := os.WriteFile(cfgFile, []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	logs = &syncBuffer{}
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, []string{"-config", cfgFile}, io.Discard, logs) }()
+	stop = func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if m := setupRE.FindStringSubmatch(logs.String()); m != nil {
+			return logs, m[1], m[2], stop
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return logs, "", "", stop
+}
+
+// TestRun_SetupLinkIsPrintedWhateverTheLogLevelAndWorksOnce: a new
+// database prints a setup link even at FR_LOG_LEVEL=error; the code in it
+// (never sent to the server in a URL: it is the fragment) creates the
+// account once, and a restart prints no link.
+func TestRun_SetupLinkIsPrintedWhateverTheLogLevelAndWorksOnce(t *testing.T) {
+	isolateEnv(t)
+	dataDir := t.TempDir()
+	logs, base, token, stop := startForSetup(t, dataDir)
+	if base == "" {
+		stop()
+		t.Fatalf("no setup link printed; stderr:\n%s", logs.String())
+	}
+	hc := &http.Client{Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if resp := mustDo(t, hc, http.MethodGet, base+"/", nil); resp.StatusCode != http.StatusSeeOther ||
+		resp.Header.Get("Location") != "/setup" {
+		t.Errorf("GET / before setup = %d → %q, want 303 → /setup", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	form := url.Values{"token": {token}, "username": {"Owner"}, "password": {"a long enough password"},
+		"password2": {"a long enough password"}}
+	post := func() *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, base+"/setup", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp
+	}
+	resp := post()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" || len(resp.Cookies()) != 1 {
+		t.Fatalf("setup = %d → %q, cookies %v", resp.StatusCode, resp.Header.Get("Location"), resp.Cookies())
+	}
+	if resp := post(); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" ||
+		len(resp.Cookies()) != 0 {
+		t.Errorf("second setup = %d → %q, cookies %v; want 303 → /login and no session",
+			resp.StatusCode, resp.Header.Get("Location"), resp.Cookies())
+	}
+	stop()
+	if strings.Count(logs.String(), token) != 1 {
+		t.Errorf("the setup code appears %d times on stderr, want once", strings.Count(logs.String(), token))
+	}
+	logs, base, _, stop = startForSetup(t, dataDir)
+	stop()
+	if base != "" || strings.Contains(logs.String(), "/setup") {
+		t.Errorf("a claimed server printed a setup link:\n%s", logs.String())
 	}
 }
 

@@ -12,6 +12,83 @@ import (
 	"time"
 )
 
+// User is an account. Unclaimed accounts (user 1 before the setup flow)
+// have no Username and no PasswordHash.
+type User struct {
+	ID           int64
+	Username     string
+	PasswordHash string // argon2id PHC string; "" while unclaimed
+	IsAdmin      bool
+	CreatedAt    time.Time
+}
+
+// Invite is a single-use sign-up link. The token itself is never stored.
+type Invite struct {
+	ID         int64
+	CreatedBy  int64
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+	UsedAt     time.Time // zero while unused
+	UsedByName string    // "" while unused, or once that user is deleted
+}
+
+// SessionPolicy bounds a session's life: it ends at its expiry or once its
+// last request is older than Idle. Touch is how stale seen_at may get
+// before a request rewrites it, so that not every request writes.
+type SessionPolicy struct {
+	Idle  time.Duration
+	Touch time.Duration
+}
+
+// Accounts holds users, sessions and invites. Tokens are passed as their
+// SHA-256 digests: the store never sees a usable token.
+type Accounts interface {
+	// Unclaimed reports whether user 1 still waits for the setup flow.
+	Unclaimed(ctx context.Context) (bool, error)
+	// ClaimFirstUser gives user 1 its name and password hash, once:
+	// ErrConflict when it is already claimed.
+	ClaimFirstUser(ctx context.Context, username, passwordHash string) (User, error)
+	// UserByName returns a claimed user by username (as stored, lower
+	// case).
+	UserByName(ctx context.Context, username string) (User, error)
+	UserByID(ctx context.Context, id int64) (User, error)
+	// ListUsers returns every user, oldest first.
+	ListUsers(ctx context.Context) ([]User, error)
+	// SetPassword replaces a claimed user's password hash.
+	SetPassword(ctx context.Context, userID int64, passwordHash string) error
+	// DeleteUser deletes a user and everything they own.
+	DeleteUser(ctx context.Context, id int64) error
+	// UnclaimUser clears a user's name and password and ends their
+	// sessions, keeping their data: for user 1, the next start prints a
+	// setup link again.
+	UnclaimUser(ctx context.Context, id int64) error
+
+	// CreateSession stores a new session, dropping the user's oldest ones
+	// beyond maxPerUser.
+	CreateSession(ctx context.Context, tokenHash []byte, userID int64, now, expires time.Time, maxPerUser int) error
+	// SessionUser returns the user of a live session (ErrNotFound for an
+	// unknown, expired or idle one) and records the request time.
+	SessionUser(ctx context.Context, tokenHash []byte, now time.Time, p SessionPolicy) (User, error)
+	DeleteSession(ctx context.Context, tokenHash []byte) error
+	// DeleteOtherSessions ends every session of the user except keep.
+	DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error
+	// PurgeSessions deletes expired and idle sessions.
+	PurgeSessions(ctx context.Context, now time.Time, p SessionPolicy) (int64, error)
+
+	// CreateInvite stores an invite; ErrLimit when the creator already has
+	// maxOpen unused, unexpired ones.
+	CreateInvite(ctx context.Context, tokenHash []byte, createdBy int64, now, expires time.Time, maxOpen int) (Invite, error)
+	// ListInvites returns the invites of every administrator, newest first.
+	ListInvites(ctx context.Context) ([]Invite, error)
+	// DeleteInvite revokes an invite (used or not).
+	DeleteInvite(ctx context.Context, id int64) error
+	// RedeemInvite spends a live invite on a new user, in one
+	// transaction: ErrNotFound when the invite is unknown, spent or
+	// expired, ErrConflict when the username is taken (the invite stays
+	// usable), ErrLimit when there are already maxUsers users.
+	RedeemInvite(ctx context.Context, tokenHash []byte, username, passwordHash string, now time.Time, maxUsers int) (User, error)
+}
+
 // Sentinel errors. Implementations wrap or return these so callers can use
 // errors.Is.
 var (
@@ -21,6 +98,9 @@ var (
 	// an empty name, an unknown feed kind or scope, or a non-positive page
 	// size.
 	ErrInvalid = errors.New("store: invalid argument")
+	// ErrLimit reports a row a cap refuses: one more would exceed the
+	// configured maximum (users, sessions, open invites).
+	ErrLimit = errors.New("store: limit reached")
 )
 
 // Kind is a feed kind. It only affects YouTube channel-ID resolution at add
@@ -476,6 +556,7 @@ type FeedEntryStats struct {
 // return an error wrapping ErrConflict on a uniqueness violation.
 type Store interface {
 	Close() error
+	Accounts
 
 	// ForUser returns the store of one user's data. A row of another user
 	// is never read or changed through it: by id it does not exist
