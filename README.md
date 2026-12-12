@@ -1,21 +1,22 @@
 # feedreader
 
-A small, self-hosted feed reader for **YouTube channels and blogs**, built for
-one person. I wrote it as a lightweight replacement for Feedly: you paste a
+A small, self-hosted feed reader for **YouTube channels and blogs**, for you
+and the people you invite. I wrote it as a lightweight replacement for Feedly: you paste a
 URL, and new videos and articles show up in a card grid, much like the
 YouTube home page.
 
 It's a single static Go binary with an SQLite file next to it. Pages are
 rendered on the server with [htmx](https://htmx.org), so there's no
-JavaScript build step, and it needs no accounts, API keys or external
-services: YouTube channel feeds and blog feeds are public, and feedreader
-simply polls them.
+JavaScript build step, and it needs no API keys or external services:
+YouTube channel feeds and blog feeds are public, and feedreader simply polls
+them.
 
 > [!WARNING]
-> feedreader has **no login**. Anyone who can reach it can read and change
-> everything. Run it on a home server or a VM on your private network, never
-> directly on the internet — see [Deployment](#deployment) and
-> [SECURITY.md](SECURITY.md).
+> Every page needs a sign-in, but feedreader is still meant for a home
+> server or a VM on your private network, reached through a VPN from
+> elsewhere — not directly on the internet. Over plain HTTP the session
+> cookie can be read by anyone on the same network. See
+> [Deployment](#deployment) and [SECURITY.md](SECURITY.md).
 
 ## What it does
 
@@ -42,7 +43,7 @@ simply polls them.
   stored, and the UI uses a strict Content-Security-Policy.
 
 Not there (yet): push updates (WebSub), full-text article extraction, an
-embedded video player, search, OPML import/export, multiple users.
+embedded video player, search, OPML import/export.
 
 ## Quick start
 
@@ -55,8 +56,15 @@ cd feedreader
 make run
 ```
 
-Open <http://127.0.0.1:8080>, click **Add source** and paste a URL. Your data
-lives in `./data/feedreader.db`.
+The first time it starts, feedreader prints a setup link to its log:
+
+```text
+Open this link to create the administrator account (it works once):
+  http://localhost:8080/setup#…
+```
+
+Open it, choose a username and password, then click **Add source** and paste
+a URL. Your data lives in `./data/feedreader.db`.
 
 To get a standalone binary instead:
 
@@ -99,7 +107,7 @@ the current source, or all of them, right away. A ⚠ next to a source means its
 last 3 checks failed — its settings show why.
 
 **Transcripts.** Off until you tick **Fetch transcripts** at the bottom of the
-sidebar. From then on, new YouTube videos get their transcript in the
+sidebar (each account has its own switch). From then on, new YouTube videos get their transcript in the
 **Transcription** tab of their details, where **Download** saves it as
 Markdown. YouTube has no public API for this, so it's unofficial,
 deliberately slow and may break when YouTube changes things.
@@ -107,6 +115,32 @@ deliberately slow and may break when YouTube changes things.
 The details — what each kind of URL resolves to, retry and backoff rules,
 how the YouTube fallback and transcripts behave — are in
 [docs/how-it-works.md](docs/how-it-works.md).
+
+## Accounts
+
+Each account has its own sources, folders, tags, digests, read state and
+transcript switch; nobody sees anyone else's.
+
+- **The administrator** is the account created from the setup link, which is
+  printed to the log at every start until it has been used. Upgrading from a
+  version without accounts works the same way: everything already stored
+  becomes the administrator's.
+- **More people** join through invite links: open **Users** at the bottom of
+  the sidebar and press **Create invite link**. A link works once, expires
+  after 7 days and can be revoked; it is shown only when it is made. The
+  administrator can also delete an account there, with everything in it.
+- **Who can sign up** is set by `FR_SIGNUP`: `invite` (the default),
+  `closed` (no new accounts) or `open` (anyone who can reach the server,
+  from the sign-in page). `open` also stops feedreader from fetching private
+  addresses (see `FR_FETCH_PRIVATE`).
+- **Passwords** are at least 12 characters and changed from **Account**,
+  which signs you out everywhere else. A forgotten administrator password:
+  stop the service and run `feedreader -reset-admin` (with the same
+  settings). It clears the administrator's username and password but keeps
+  all its data, and the next start prints a new setup link.
+
+Limits per account: 500 sources, 200 folders, 1000 tags, 50 digests, 100
+transcripts waiting at a time; 50 accounts per server.
 
 ## Configuration
 
@@ -124,8 +158,10 @@ passed with `-config <file>` (environment variables win).
 | `FR_FETCH_WORKERS` | `4` | Maximum concurrent background fetches (1–64). Transcripts, when on, add one request at a time. |
 | `FR_FETCH_MAX_BODY` | `10485760` | Maximum size of a feed in bytes, after decompression. It also caps each transcript request, so a video with a larger caption track gets no transcript. |
 | `FR_USER_AGENT` | `feedreader/<version> (+https://github.com/giacomomicoli/feedreader)` | User-Agent sent to sites. |
-| `FR_TRANSCRIPTS` | `true` | Server-wide kill switch for transcripts. `true` lets you turn them on from the sidebar; `false` means none is ever requested (queued videos wait until it's `true` again). |
+| `FR_TRANSCRIPTS` | `true` | Server-wide kill switch for transcripts. `true` lets each user turn them on from the sidebar; `false` means none is ever requested (queued videos wait until it's `true` again). |
 | `FR_YOUTUBE_FALLBACK` | `true` | Read a channel's latest videos from YouTube's website when its feed answers `404` or `5xx`. `false` only retries the feed. |
+| `FR_SIGNUP` | `invite` | Who can create an account: `invite` (with a link from the administrator), `closed` (nobody) or `open` (anyone who can reach the server). See [Accounts](#accounts). |
+| `FR_FETCH_PRIVATE` | (unset) | `deny` refuses to fetch any address that is not on the public internet (loopback, your LAN, link-local and cloud metadata, CGNAT and the like), on every redirect, and ignores `HTTP(S)_PROXY`; `allow` fetches them. Unset, it is `deny` with `FR_SIGNUP=open` and `allow` otherwise. The startup log shows the policy in use (`fetch_private=`). |
 | `FR_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. At `info`, every check of a source and of a transcript is logged with its outcome. |
 
 **Time zone.** Digest ingestion times and the times shown in the UI use the
@@ -136,11 +172,12 @@ holds `FR_*` settings. The time zone database is embedded in the binary, so
 this works on hosts without one; the startup log shows the zone in use
 (`time_zone=`).
 
-`feedreader -version` prints the version.
+`feedreader -version` prints the version; `feedreader -reset-admin` resets the
+administrator's sign-in (see [Accounts](#accounts)).
 
 ## Deployment
 
-feedreader is meant for one person on a private network. A typical setup:
+feedreader is meant for a private network. A typical setup:
 
 1. Build the binary with `make build` and copy it to the server, e.g. to
    `/usr/local/bin/feedreader`.
@@ -164,7 +201,9 @@ separate package on most distributions):
 `sqlite3 feedreader.db ".backup backup.db"`.
 
 **Upgrades.** Replace the binary and restart; database migrations run
-automatically at startup.
+automatically at startup. After upgrading from a version without accounts,
+open the setup link in the log to claim your existing data. With the
+systemd unit, read it with `journalctl -u feedreader`.
 
 ## Development
 

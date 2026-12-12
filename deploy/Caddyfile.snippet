@@ -1,8 +1,9 @@
 # Example Caddy site for feedreader; replace <feedreader-ip> with the address
 # feedreader listens on (FR_LISTEN).
 #
-# feedreader has NO authentication by design (single user, LAN only), so this
-# site block refuses every client that is not on a private network. Keep that
+# feedreader asks every visitor to sign in, but it is meant for a private
+# network, so this site block also refuses every client that is not on one.
+# Serving it over HTTPS (as here) keeps the session cookie off the wire. Keep that
 # guard even if this Caddy instance also serves public sites: a DNS mistake
 # must not expose the reader to the internet. Remote access: use Tailscale
 # (its 100.64.0.0/10 range is not in private_ranges; add it explicitly).
