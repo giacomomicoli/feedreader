@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/giacomomicoli/feedreader/internal/config"
 )
 
 // ListTags returns all tags with Count, ordered by name (case-insensitive).
@@ -91,12 +94,18 @@ func (s *userDB) AddEntryTag(ctx context.Context, entryID int64, name string) (T
 			return fmt.Errorf("entry %d: %w", entryID, classify(err))
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tags (user_id, name, name_key) VALUES (?, ?, ?) ON CONFLICT (user_id, name_key) DO NOTHING`,
-			s.uid, name, key); err != nil {
+			`INSERT INTO tags (user_id, name, name_key)
+			 SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM tags WHERE user_id = ?1) < ?4
+			 ON CONFLICT (user_id, name_key) DO NOTHING`,
+			s.uid, name, key, config.MaxTagsPerUser); err != nil {
 			return fmt.Errorf("create tag: %w", err)
 		}
-		if err := tx.QueryRowContext(ctx,
-			`SELECT id, name FROM tags WHERE user_id = ? AND name_key = ?`, s.uid, key).Scan(&t.ID, &t.Name); err != nil {
+		err := tx.QueryRowContext(ctx,
+			`SELECT id, name FROM tags WHERE user_id = ? AND name_key = ?`, s.uid, key).Scan(&t.ID, &t.Name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrLimit // a new tag, and the user is at the cap
+		}
+		if err != nil {
 			return fmt.Errorf("look up tag: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,

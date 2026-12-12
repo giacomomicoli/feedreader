@@ -427,6 +427,11 @@ func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, store.ErrConflict) && s.renderIfSubscribed(w, r, target, addView{URL: target}) {
 			return
 		}
+		if errors.Is(err, store.ErrLimit) {
+			v.Error = fmt.Sprintf("An account can have at most %d sources: unsubscribe from one first.", config.MaxFeedsPerUser)
+			s.renderAdd(w, r, http.StatusUnprocessableEntity, v)
+			return
+		}
 		if msg, ok := modeFeedFailure(mode, err); ok {
 			v.Error = msg
 			s.renderAdd(w, r, http.StatusUnprocessableEntity, v)
@@ -539,6 +544,8 @@ func userFacing(err error, maxBody int64) (string, bool) {
 		return "The URL redirects too many times or in a loop.", true
 	case errors.Is(err, fetch.ErrScheme):
 		return "Only http and https URLs are supported.", true
+	case errors.Is(err, fetch.ErrPrivateAddress):
+		return "That address is on a private network, and this server does not fetch those.", true
 	case errors.Is(err, context.DeadlineExceeded):
 		return "The site took too long to respond.", true
 	case errors.As(err, &dnsErr):

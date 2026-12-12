@@ -68,6 +68,8 @@
     <div class="account">
       <span class="account-name">Signed in as <strong>{{.Username}}</strong></span>
       <div class="account-links">
+        <a class="btn btn-quiet" href="/account">Account</a>
+        {{if .IsAdmin}}<a class="btn btn-quiet" href="/users">Users</a>{{end}}
         <form method="post" action="/logout"><button class="btn btn-quiet" type="submit">Sign out</button></form>
       </div>
     </div>

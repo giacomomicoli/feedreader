@@ -78,10 +78,16 @@ type Accounts interface {
 	// CreateInvite stores an invite; ErrLimit when the creator already has
 	// maxOpen unused, unexpired ones.
 	CreateInvite(ctx context.Context, tokenHash []byte, createdBy int64, now, expires time.Time, maxOpen int) (Invite, error)
+	// InviteLive reports whether an invite can still be used.
+	InviteLive(ctx context.Context, tokenHash []byte, now time.Time) (bool, error)
 	// ListInvites returns the invites of every administrator, newest first.
 	ListInvites(ctx context.Context) ([]Invite, error)
 	// DeleteInvite revokes an invite (used or not).
 	DeleteInvite(ctx context.Context, id int64) error
+	// CreateUser adds a user without an invite (open sign-up):
+	// ErrConflict when the username is taken, ErrLimit when there are
+	// already maxUsers users.
+	CreateUser(ctx context.Context, username, passwordHash string, now time.Time, maxUsers int) (User, error)
 	// RedeemInvite spends a live invite on a new user, in one
 	// transaction: ErrNotFound when the invite is unknown, spent or
 	// expired, ErrConflict when the username is taken (the invite stays

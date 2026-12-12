@@ -47,6 +47,7 @@
       <p class="form-error" role="alert">{{.Error}}</p>
       <div class="actions"><button class="btn btn-primary" type="submit">{{.Button}}</button></div>
     </form>
+    {{if .SignupLink}}<p class="field-note">No account yet? <a href="/signup">Create one</a>.</p>{{end}}
     {{end}}
   </section>
 </main>

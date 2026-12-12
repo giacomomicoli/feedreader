@@ -3,12 +3,16 @@
 //
 // Usage:
 //
-//	feedreader [-config <file>] [-version]
+//	feedreader [-config <file>] [-version] [-reset-admin]
 //
 // While no account exists (a new database, or one from before accounts),
 // each start prints a one-time setup link to stderr, whatever the log
 // level: whoever opens it creates the administrator account, which owns
-// everything already stored.
+// everything already stored. -reset-admin is the way back in after a
+// forgotten administrator password: it clears that account's username and
+// password and signs it out everywhere, keeping all its data, so that the
+// next start prints a setup link again. It needs the server stopped and
+// access to its data directory, which is the trust root anyway.
 //
 // Configuration comes from FR_* environment variables, optionally preceded by
 // KEY=VALUE lines in the -config file; the environment wins. See .env.example.
@@ -95,6 +99,7 @@ func (e usageError) Unwrap() error { return e.err }
 type options struct {
 	configFile  string
 	showVersion bool
+	resetAdmin  bool
 }
 
 func main() {
@@ -134,6 +139,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
+	if opts.resetAdmin {
+		return resetAdmin(ctx, cfg, stdout)
+	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log)
 	return serve(ctx, cfg, log, stderr)
@@ -147,8 +155,10 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&opts.configFile, "config", "", "read `file` (KEY=VALUE lines) before the FR_* environment variables")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
+	fs.BoolVar(&opts.resetAdmin, "reset-admin", false,
+		"clear the administrator's username and password, keeping its data, and exit (stop the server first)")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: %s [-config <file>] [-version]\n\n", config.AppName)
+		fmt.Fprintf(fs.Output(), "Usage: %s [-config <file>] [-version] [-reset-admin]\n\n", config.AppName)
 		fmt.Fprintf(fs.Output(), "Self-hosted feed reader. Settings come from FR_* environment\n")
 		fmt.Fprintf(fs.Output(), "variables (see .env.example); the environment overrides the config file.\n\n")
 		fs.PrintDefaults()
@@ -166,6 +176,33 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 		return opts, usageError{err}
 	}
 	return opts, nil
+}
+
+// adminUserID is the administrator account: the first one, created by the
+// setup flow.
+const adminUserID = 1
+
+// resetAdmin un-claims the administrator account so that the next start
+// prints a setup link (see the package documentation).
+func resetAdmin(ctx context.Context, cfg config.Config, stdout io.Writer) (err error) {
+	if _, err := os.Stat(cfg.DBPath()); err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	st, err := store.OpenSQLite(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close database: %w", cerr))
+		}
+	}()
+	if err := st.UnclaimUser(ctx, adminUserID); err != nil {
+		return fmt.Errorf("reset the administrator: %w", err)
+	}
+	_, err = fmt.Fprintln(stdout, "The administrator account was reset; its data is kept. "+
+		"Start the server and open the setup link it prints to choose a new username and password.")
+	return err
 }
 
 // serve wires store, fetcher, scheduler, resolver and web UI, then runs the
@@ -227,7 +264,8 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, stderr io.W
 	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("feedreader started", "version", config.Version, "listen", "http://"+ln.Addr().String(),
 		"db", cfg.DBPath(), "time_zone", timeZone(time.Now()), "transcripts", cfg.Transcripts,
-		"youtube_fallback", cfg.YouTubeFallback, "signup", cfg.Signup)
+		"youtube_fallback", cfg.YouTubeFallback, "signup", cfg.Signup,
+		"fetch_private", fetchPrivate(cfg))
 	if unclaimed {
 		printSetupLink(stderr, ln.Addr(), setupToken)
 	}
@@ -257,6 +295,19 @@ func timeZone(now time.Time) string {
 	}
 	abbr, _ := now.Zone()
 	return fmt.Sprintf("%s (%s, UTC%s)", name, abbr, now.Format("-07:00"))
+}
+
+// fetchPrivate names the effective private-address policy for the startup
+// log, and whether FR_FETCH_PRIVATE set it or FR_SIGNUP implied it.
+func fetchPrivate(cfg config.Config) string {
+	mode := config.FetchPrivateAllow
+	if cfg.DenyPrivateFetches() {
+		mode = config.FetchPrivateDeny
+	}
+	if cfg.FetchPrivate == "" {
+		return mode + " (from FR_SIGNUP=" + cfg.Signup + ")"
+	}
+	return mode
 }
 
 // printSetupLink writes the one-time setup link. It goes straight to

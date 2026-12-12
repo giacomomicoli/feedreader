@@ -16,7 +16,7 @@ import (
 // Pages are full documents: the "layout" template with a page-specific
 // "main". Each page template set is a clone of the base set, built once at
 // startup (html/template sets cannot be cloned after first execution).
-var pageNames = []string{"home", "entry", "add", "feed", "digest", "confirm", "error"}
+var pageNames = []string{"home", "entry", "add", "feed", "digest", "confirm", "error", "users", "account"}
 
 // renderer holds the parsed templates.
 type renderer struct {
@@ -209,6 +209,8 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrInvalid):
 		s.log.Debug("invalid input", "method", r.Method, "path", r.URL.Path, "err", err)
 		status, msg = http.StatusBadRequest, "That value is not valid."
+	case errors.Is(err, store.ErrLimit):
+		status, msg = http.StatusUnprocessableEntity, "This account has reached its limit for that: delete something first."
 	case errors.As(err, &mbe):
 		status, msg = http.StatusRequestEntityTooLarge, "The request is too large."
 	case errors.Is(err, context.Canceled):

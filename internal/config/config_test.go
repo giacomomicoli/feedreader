@@ -215,11 +215,13 @@ func TestSignup(t *testing.T) {
 	if err != nil || c.Signup != SignupInvite {
 		t.Fatalf("default: Signup = %q, %v; want %q", c.Signup, err, SignupInvite)
 	}
-	c, err = fromMap(map[string]string{"FR_SIGNUP": "closed"})
-	if err != nil || c.Signup != SignupClosed {
-		t.Errorf("FR_SIGNUP=closed: Signup = %q, %v", c.Signup, err)
+	for _, v := range []string{SignupClosed, SignupOpen} {
+		c, err = fromMap(map[string]string{"FR_SIGNUP": v})
+		if err != nil || c.Signup != v {
+			t.Errorf("FR_SIGNUP=%s: Signup = %q, %v", v, c.Signup, err)
+		}
 	}
-	for _, v := range []string{"open", "Invite", " closed"} {
+	for _, v := range []string{"public", "Invite", " closed"} {
 		if _, err := fromMap(map[string]string{"FR_SIGNUP": v}); err == nil || !strings.Contains(err.Error(), "FR_SIGNUP") {
 			t.Errorf("FR_SIGNUP=%q: err = %v, want an error naming the variable", v, err)
 		}
@@ -231,5 +233,31 @@ func TestSignup(t *testing.T) {
 	}
 	if SessionIdle > SessionMaxAge || SessionTouch >= SessionIdle || PasswordMinLen < 12 {
 		t.Errorf("session or password bounds out of order")
+	}
+}
+
+// TestDenyPrivateFetches: FR_FETCH_PRIVATE decides when set; unset, only
+// FR_SIGNUP=open refuses private addresses. An invalid value fails rather
+// than falling back to allow.
+func TestDenyPrivateFetches(t *testing.T) {
+	for _, c := range []struct {
+		signup, private string
+		deny            bool
+	}{
+		{"", "", false}, {"invite", "", false}, {"closed", "", false}, {"open", "", true},
+		{"invite", "deny", true}, {"closed", "deny", true}, {"open", "deny", true},
+		{"invite", "allow", false}, {"closed", "allow", false}, {"open", "allow", false},
+	} {
+		cfg, err := fromMap(map[string]string{"FR_SIGNUP": c.signup, "FR_FETCH_PRIVATE": c.private})
+		if err != nil || cfg.DenyPrivateFetches() != c.deny {
+			t.Errorf("FR_SIGNUP=%q FR_FETCH_PRIVATE=%q: deny = %v, %v; want %v", c.signup, c.private,
+				cfg.DenyPrivateFetches(), err, c.deny)
+		}
+	}
+	for _, v := range []string{"yes", "Deny", "true", " allow"} {
+		if _, err := fromMap(map[string]string{"FR_SIGNUP": "open", "FR_FETCH_PRIVATE": v}); err == nil ||
+			!strings.Contains(err.Error(), "FR_FETCH_PRIVATE") {
+			t.Errorf("FR_FETCH_PRIVATE=%q: err = %v, want an error naming the variable", v, err)
+		}
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
+	"github.com/giacomomicoli/feedreader/internal/fetch"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
 	"github.com/giacomomicoli/feedreader/internal/sched"
 	"github.com/giacomomicoli/feedreader/internal/store"
@@ -486,3 +487,5 @@ func (s user1Store) dump(t *testing.T) string {
 	}
 	return sb.String()
 }
+
+func fetchPrivateErr() error { return fetch.ErrPrivateAddress }

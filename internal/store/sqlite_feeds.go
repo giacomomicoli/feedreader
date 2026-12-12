@@ -164,6 +164,13 @@ func (s *userDB) CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, 
 
 	var out Feed
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM feeds WHERE user_id = ?`, s.uid).Scan(&n); err != nil {
+			return err
+		}
+		if n >= config.MaxFeedsPerUser {
+			return ErrLimit
+		}
 		var id int64
 		err := tx.QueryRowContext(ctx,
 			`INSERT INTO feeds (user_id, kind, url, site_url, title, original_title, icon_url, folder_id,

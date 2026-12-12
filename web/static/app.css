@@ -1389,3 +1389,9 @@ label { font-size: 14px; font-weight: 600; }
 .account-name { color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
 .account-links { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .account-links form { display: inline; }
+
+.user-list { display: grid; gap: var(--space-2); list-style: none; padding: 0; margin: 0; }
+.user-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; justify-content: space-between; }
+.user-row form { display: inline; }
+.user-name { overflow-wrap: anywhere; }
+#invite-link { width: 100%; font-family: var(--font-mono); }

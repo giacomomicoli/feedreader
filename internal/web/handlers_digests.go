@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/sched"
 	"github.com/giacomomicoli/feedreader/internal/store"
 )
@@ -113,6 +114,10 @@ func (s *server) handleDigestCreate(w http.ResponseWriter, r *http.Request) {
 	d, err := s.us(r.Context()).CreateDigest(r.Context(), name)
 	if errors.Is(err, store.ErrConflict) {
 		s.formError(w, r, "A digest with that name already exists.")
+		return
+	}
+	if errors.Is(err, store.ErrLimit) {
+		s.formError(w, r, fmt.Sprintf("An account can have at most %d digests.", config.MaxDigestsPerUser))
 		return
 	}
 	if err != nil {

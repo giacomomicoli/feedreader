@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/giacomomicoli/feedreader/internal/config"
 )
 
 // digestCols is the column list scanDigest expects, in order.
@@ -102,8 +105,12 @@ func (s *userDB) CreateDigest(ctx context.Context, name string) (Digest, error) 
 	}
 	d, err := scanDigest(s.db.QueryRowContext(ctx,
 		`INSERT INTO digests (user_id, name, name_key, position, created_at)
-		 VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM digests WHERE user_id = ?1), -1) + 1, ?4)
-		 RETURNING `+digestCols, s.uid, name, foldName(name), s.now().Unix()))
+		 SELECT ?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM digests WHERE user_id = ?1), -1) + 1, ?4
+		 WHERE (SELECT count(*) FROM digests WHERE user_id = ?1) < ?5
+		 RETURNING `+digestCols, s.uid, name, foldName(name), s.now().Unix(), config.MaxDigestsPerUser))
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrNotFound) {
+		err = ErrLimit // no row inserted: the user is at the cap
+	}
 	if err != nil {
 		return Digest{}, fmt.Errorf("store: create digest %q: %w", name, classify(err))
 	}

@@ -2,8 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/giacomomicoli/feedreader/internal/config"
 )
 
 // cleanName trims a user-supplied folder or tag name and rejects empty ones.
@@ -60,8 +64,12 @@ func (s *userDB) CreateFolder(ctx context.Context, name string) (Folder, error) 
 	f := Folder{Name: name}
 	err = s.db.QueryRowContext(ctx,
 		`INSERT INTO folders (user_id, name, name_key, position)
-		 VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM folders WHERE user_id = ?1), -1) + 1)
-		 RETURNING id, position`, s.uid, name, foldName(name)).Scan(&f.ID, &f.Position)
+		 SELECT ?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM folders WHERE user_id = ?1), -1) + 1
+		 WHERE (SELECT count(*) FROM folders WHERE user_id = ?1) < ?4
+		 RETURNING id, position`, s.uid, name, foldName(name), config.MaxFoldersPerUser).Scan(&f.ID, &f.Position)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrLimit
+	}
 	if err != nil {
 		return Folder{}, fmt.Errorf("store: create folder %q: %w", name, classify(err))
 	}

@@ -330,6 +330,10 @@ func (s *server) handleFolderCreate(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, "A folder with that name already exists.")
 		return
 	}
+	if errors.Is(err, store.ErrLimit) {
+		s.formError(w, r, fmt.Sprintf("An account can have at most %d folders.", config.MaxFoldersPerUser))
+		return
+	}
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("create folder: %w", err))
 		return

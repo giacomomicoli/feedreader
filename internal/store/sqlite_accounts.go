@@ -219,6 +219,15 @@ func (s *SQLite) CreateInvite(ctx context.Context, tokenHash []byte, createdBy i
 	return inv, nil
 }
 
+func (s *SQLite) InviteLive(ctx context.Context, tokenHash []byte, now time.Time) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM invites
+		WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, tokenHash, now.Unix()).Scan(&n); err != nil {
+		return false, fmt.Errorf("store: invite: %w", err)
+	}
+	return n == 1, nil
+}
+
 func (s *SQLite) ListInvites(ctx context.Context) ([]Invite, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.id, i.created_by, i.created_at, i.expires_at, i.used_at,
 		COALESCE(u.username, '')
@@ -249,6 +258,40 @@ func (s *SQLite) DeleteInvite(ctx context.Context, id int64) error {
 	return execOne(ctx, s.db, "store: delete invite", id, `DELETE FROM invites WHERE id = ?`, id)
 }
 
+func (s *SQLite) CreateUser(ctx context.Context, username, passwordHash string, now time.Time, maxUsers int) (User, error) {
+	if username == "" || passwordHash == "" {
+		return User{}, fmt.Errorf("store: create user: %w", ErrInvalid)
+	}
+	var id int64
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		id, err = insertUser(ctx, tx, username, passwordHash, now, maxUsers)
+		return err
+	})
+	if err != nil {
+		return User{}, fmt.Errorf("store: create user: %w", err)
+	}
+	return s.UserByID(ctx, id)
+}
+
+// insertUser adds a claimed, non-administrator user unless there are
+// already maxUsers users.
+func insertUser(ctx context.Context, tx *sql.Tx, username, passwordHash string, now time.Time, maxUsers int) (int64, error) {
+	var users int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&users); err != nil {
+		return 0, err
+	}
+	if users >= maxUsers {
+		return 0, ErrLimit
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, username_key, password_hash, is_admin, created_at)
+		VALUES (?, ?, ?, 0, ?)`, username, foldName(username), passwordHash, now.Unix())
+	if err != nil {
+		return 0, classify(err)
+	}
+	return res.LastInsertId()
+}
+
 func (s *SQLite) RedeemInvite(ctx context.Context, tokenHash []byte, username, passwordHash string, now time.Time, maxUsers int) (User, error) {
 	if username == "" || passwordHash == "" || len(tokenHash) == 0 {
 		return User{}, fmt.Errorf("store: redeem invite: %w", ErrInvalid)
@@ -262,19 +305,8 @@ func (s *SQLite) RedeemInvite(ctx context.Context, tokenHash []byte, username, p
 			WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`, tokenHash, now.Unix()).Scan(&inviteID); err != nil {
 			return classify(err)
 		}
-		var users int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&users); err != nil {
-			return err
-		}
-		if users >= maxUsers {
-			return ErrLimit
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO users (username, username_key, password_hash, is_admin, created_at)
-			VALUES (?, ?, ?, 0, ?)`, username, foldName(username), passwordHash, now.Unix())
-		if err != nil {
-			return classify(err)
-		}
-		if id, err = res.LastInsertId(); err != nil {
+		var err error
+		if id, err = insertUser(ctx, tx, username, passwordHash, now, maxUsers); err != nil {
 			return err
 		}
 		// The write transaction (BEGIN IMMEDIATE) runs alone, and the

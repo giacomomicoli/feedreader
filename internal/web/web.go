@@ -166,6 +166,18 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /logout", s.handleLogout)
 	mux.HandleFunc("GET /setup", s.handleSetupPage)
 	mux.HandleFunc("POST /setup", s.handleSetup)
+	mux.HandleFunc("GET /invite", s.handleInvitePage)
+	mux.HandleFunc("POST /invite", s.handleInvite)
+	mux.HandleFunc("GET /signup", s.handleSignupPage)
+	mux.HandleFunc("POST /signup", s.handleSignup)
+
+	mux.HandleFunc("GET /account", s.handleAccount)
+	mux.HandleFunc("POST /account/password", s.handlePasswordChange)
+	mux.HandleFunc("GET /users", s.adminOnly(s.handleUsers))
+	mux.HandleFunc("POST /users/invites", s.adminOnly(s.handleInviteCreate))
+	mux.HandleFunc("POST /users/invites/{id}/delete", s.adminOnly(s.handleInviteDelete))
+	mux.HandleFunc("GET /users/{id}/delete", s.adminOnly(s.handleUserDeleteConfirm))
+	mux.HandleFunc("POST /users/{id}/delete", s.adminOnly(s.handleUserDelete))
 
 	mux.HandleFunc("GET /{$}", s.handleHome)
 	mux.HandleFunc("GET /entries", s.handleEntries)

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/config"
+	"github.com/giacomomicoli/feedreader/internal/store"
 )
 
 // syncBuffer is a bytes.Buffer safe for the concurrent writes of a logger
@@ -535,5 +536,52 @@ func TestShutdown_SchedulerRunsUntilRequestsAreDrained(t *testing.T) {
 	}
 	if <-schedStoppedEarly {
 		t.Errorf("scheduler was stopped while a request was still in flight")
+	}
+}
+
+// TestRun_ResetAdminLetsTheNextStartPrintASetupLink: after -reset-admin a
+// claimed server prints a setup link again, and its data is kept.
+func TestRun_ResetAdminLetsTheNextStartPrintASetupLink(t *testing.T) {
+	isolateEnv(t)
+	dataDir := t.TempDir()
+	st, err := store.OpenSQLite(filepath.Join(dataDir, "feedreader.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimFirstUser(t.Context(), "owner", "$argon2id$v=19$m=64,t=1,p=1$c2FsdHNhbHQ$a2V5a2V5a2V5a2V5a2V5a2V5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ForUser(1).CreateFolder(t.Context(), "Kept"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FR_DATA_DIR", dataDir)
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"-reset-admin"}, &out, io.Discard); err != nil {
+		t.Fatalf("-reset-admin: %v", err)
+	}
+	if !strings.Contains(out.String(), "setup link") {
+		t.Errorf("output = %q", out.String())
+	}
+	os.Unsetenv("FR_DATA_DIR")
+	logs, base, _, stop := startForSetup(t, dataDir)
+	stop()
+	if base == "" {
+		t.Fatalf("no setup link after the reset:\n%s", logs.String())
+	}
+	st, err = store.OpenSQLite(filepath.Join(dataDir, "feedreader.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if folders, _ := st.ForUser(1).ListFolders(t.Context()); len(folders) != 1 {
+		t.Errorf("folders after the reset = %+v", folders)
+	}
+	// Without a database there is nothing to reset.
+	t.Setenv("FR_DATA_DIR", t.TempDir())
+	if err := run(t.Context(), []string{"-reset-admin"}, io.Discard, io.Discard); err == nil {
+		t.Error("-reset-admin without a database: no error")
 	}
 }

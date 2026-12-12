@@ -227,6 +227,13 @@ const (
 	MaxOpenInvites = 20
 	// MaxUsers caps the accounts on one server.
 	MaxUsers = 50
+
+	// Per-user caps. Users share the fetch workers, the server's standing
+	// with YouTube and the disk: these bound what one account can take.
+	MaxFeedsPerUser   = 500
+	MaxFoldersPerUser = 200
+	MaxTagsPerUser    = 1000
+	MaxDigestsPerUser = 50
 )
 
 // Signup modes (FR_SIGNUP): who may create an account.
@@ -235,6 +242,14 @@ const (
 	SignupInvite = "invite"
 	// SignupClosed: nobody; invite links are refused and none can be made.
 	SignupClosed = "closed"
+	// SignupOpen: anyone who can reach the server, from the sign-in page.
+	SignupOpen = "open"
+)
+
+// Private-address fetch policies (FR_FETCH_PRIVATE).
+const (
+	FetchPrivateAllow = "allow"
+	FetchPrivateDeny  = "deny"
 )
 
 // Config is the runtime configuration.
@@ -263,8 +278,26 @@ type Config struct {
 	// YouTube fallback constants.
 	YouTubeFallback bool
 	// Signup says who may create an account (FR_SIGNUP): SignupInvite (the
-	// default) or SignupClosed.
+	// default), SignupClosed or SignupOpen.
 	Signup string
+	// FetchPrivate is FR_FETCH_PRIVATE as set: FetchPrivateAllow,
+	// FetchPrivateDeny, or "" to follow Signup (see DenyPrivateFetches).
+	FetchPrivate string
+}
+
+// DenyPrivateFetches reports whether fetches to loopback, private,
+// link-local and other non-public addresses are refused. FR_FETCH_PRIVATE
+// decides when set; unset, they are refused only with FR_SIGNUP=open, where
+// the operator no longer chooses who can make the server fetch a URL. The
+// policy is the server's, for every user and every fetch.
+func (c Config) DenyPrivateFetches() bool {
+	switch c.FetchPrivate {
+	case FetchPrivateDeny:
+		return true
+	case FetchPrivateAllow:
+		return false
+	}
+	return c.Signup == SignupOpen
 }
 
 // DefaultUserAgent returns "<app-name>/<version> (+<repo-url>)".
@@ -370,10 +403,16 @@ func fromMap(vals map[string]string) (Config, error) {
 	}
 	switch v := vals["FR_SIGNUP"]; v {
 	case "":
-	case SignupInvite, SignupClosed:
+	case SignupInvite, SignupClosed, SignupOpen:
 		c.Signup = v
 	default:
-		errs = append(errs, fmt.Errorf("FR_SIGNUP: must be %s or %s", SignupInvite, SignupClosed))
+		errs = append(errs, fmt.Errorf("FR_SIGNUP: must be %s, %s or %s", SignupInvite, SignupClosed, SignupOpen))
+	}
+	switch v := vals["FR_FETCH_PRIVATE"]; v {
+	case "", FetchPrivateAllow, FetchPrivateDeny:
+		c.FetchPrivate = v
+	default:
+		errs = append(errs, fmt.Errorf("FR_FETCH_PRIVATE: must be %s or %s", FetchPrivateAllow, FetchPrivateDeny))
 	}
 	for h := range strings.SplitSeq(vals["FR_ALLOWED_HOSTS"], ",") {
 		if h = strings.TrimSpace(h); h != "" {

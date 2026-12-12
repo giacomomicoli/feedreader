@@ -69,7 +69,7 @@ func (s *server) us(ctx context.Context) store.UserStore {
 // Everything else needs a session (deny by default).
 func isPublic(path string) bool {
 	switch path {
-	case "/login", "/logout", "/setup", "/invite", "/favicon.ico":
+	case "/login", "/logout", "/setup", "/invite", "/signup", "/favicon.ico":
 		return true
 	}
 	return strings.HasPrefix(path, "/static/")
@@ -200,6 +200,8 @@ type authView struct {
 	NewAccount bool
 	// Closed shows Error instead of the form.
 	Closed bool
+	// SignupLink offers open sign-up under the sign-in form.
+	SignupLink bool
 }
 
 func (s *server) renderAuth(w http.ResponseWriter, r *http.Request, status int, v authView) {
@@ -228,7 +230,9 @@ func (s *server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/")
 		return
 	}
-	s.renderAuth(w, r, http.StatusOK, loginView("", ""))
+	v := loginView("", "")
+	v.SignupLink = s.cfg.Signup == config.SignupOpen
+	s.renderAuth(w, r, http.StatusOK, v)
 }
 
 // msgBusy answers an attempt that found every hashing slot taken.
