@@ -64,10 +64,21 @@ type Resolver interface {
 	Resolve(ctx context.Context, raw string) (*resolve.Result, error)
 }
 
+// Store is what the UI may use of the database: accounts, and each user's
+// own data through ForUser. The poller's methods, which read and write any
+// user's feeds by id, are not part of it.
+type Store interface {
+	store.Accounts
+	ForUser(userID int64) store.UserStore
+}
+
+// The production store serves the UI.
+var _ Store = (*store.SQLite)(nil)
+
 // Deps are the server's collaborators.
 type Deps struct {
 	Config   config.Config
-	Store    store.Store
+	Store    Store
 	Sched    Scheduler
 	Resolver Resolver
 	Log      *slog.Logger
@@ -83,7 +94,7 @@ type Deps struct {
 // server holds the handlers' shared state.
 type server struct {
 	cfg      config.Config
-	store    store.Store
+	store    Store
 	sched    Scheduler
 	resolver Resolver
 	log      *slog.Logger
