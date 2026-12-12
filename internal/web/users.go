@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
@@ -53,7 +54,7 @@ type inviteRow struct {
 func (s *server) loadUsersView(r *http.Request) (usersView, error) {
 	ctx := r.Context()
 	v := usersView{SignupClosed: s.cfg.Signup == config.SignupClosed, MaxOpen: config.MaxOpenInvites,
-		TTL: formatInterval(config.InviteTTL)}
+		TTL: fmt.Sprintf("%d days", int(config.InviteTTL/(24*time.Hour)))}
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
 		return v, err

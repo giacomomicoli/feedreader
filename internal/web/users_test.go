@@ -20,6 +20,7 @@ func createInvite(t *testing.T, e *testEnv, opts ...reqOpt) (origin, code string
 	t.Helper()
 	w := e.post("/users/invites", nil, opts...)
 	wantStatus(t, w, http.StatusOK)
+	wantContains(t, w.Body.String(), "expires in 7 days")
 	m := inviteLinkRE.FindStringSubmatch(w.Body.String())
 	if m == nil {
 		t.Fatalf("no invite link in the page:\n%s", w.Body.String())
