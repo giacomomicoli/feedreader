@@ -91,6 +91,66 @@ func TestDenyPrivate_RefusesLocalTargetsAtDialTime(t *testing.T) {
 	}
 }
 
+// TestDenyPrivate_RefusesARedirectToAPrivateAddress: the check runs on
+// every hop. Server a stands for a public site (the test lets its port
+// through) and redirects to server b on a private address; b is never
+// reached, and the fetch fails with ErrPrivateAddress.
+func TestDenyPrivate_RefusesARedirectToAPrivateAddress(t *testing.T) {
+	var bHits atomic.Int32
+	b := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		bHits.Add(1)
+		_, _ = w.Write([]byte(sampleFeed))
+	})
+	a := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, b.URL+"/feed.xml", http.StatusFound)
+	})
+	aAddr := netip.MustParseAddrPort(strings.TrimPrefix(a.URL, "http://"))
+	orig := dialAllowed
+	dialAllowed = func(ap netip.AddrPort) bool { return ap == aAddr }
+	t.Cleanup(func() { dialAllowed = orig })
+
+	_, err := denyingClient(t).Fetch(t.Context(), Request{URL: a.URL + "/feed.xml"})
+	if !errors.Is(err, ErrPrivateAddress) {
+		t.Errorf("Fetch through a redirect: err = %v, want ErrPrivateAddress", err)
+	}
+	if n := bHits.Load(); n != 0 {
+		t.Errorf("the private server got %d requests", n)
+	}
+	// The same chain with private fetches allowed reaches b.
+	if _, err := newTestClient(t, 1<<20).Fetch(t.Context(), Request{URL: a.URL + "/feed.xml"}); err != nil || bHits.Load() != 1 {
+		t.Errorf("allowed redirect: err = %v, b hits = %d", err, bHits.Load())
+	}
+}
+
+// TestNew_PrivateFetchesFollowTheConfig: the client built from each
+// FR_SIGNUP / FR_FETCH_PRIVATE combination refuses a loopback server exactly
+// when config.DenyPrivateFetches says so, POSTs (the InnerTube and
+// transcript requests) included.
+func TestNew_PrivateFetchesFollowTheConfig(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(sampleFeed))
+	})
+	for _, c := range []struct {
+		signup, private string
+		deny            bool
+	}{
+		{config.SignupInvite, "", false}, {config.SignupClosed, "", false}, {config.SignupOpen, "", true},
+		{config.SignupInvite, config.FetchPrivateDeny, true}, {config.SignupOpen, config.FetchPrivateAllow, false},
+	} {
+		cfg := config.Default()
+		cfg.Signup, cfg.FetchPrivate = c.signup, c.private
+		cl := New(cfg)
+		for _, req := range []Request{{URL: srv.URL}, {URL: srv.URL, Method: http.MethodPost, Body: "{}", ContentType: "application/json"}} {
+			_, err := cl.Fetch(t.Context(), req)
+			if got := errors.Is(err, ErrPrivateAddress); got != c.deny {
+				t.Errorf("FR_SIGNUP=%s FR_FETCH_PRIVATE=%q %s: err = %v, want refused = %v",
+					c.signup, c.private, req.Method, err, c.deny)
+			}
+		}
+		cl.hc.CloseIdleConnections()
+	}
+}
+
 func TestDenyPrivate_IgnoresTheProxy(t *testing.T) {
 	tr := denyingClient(t).hc.Transport.(*http.Transport)
 	if tr.Proxy != nil {

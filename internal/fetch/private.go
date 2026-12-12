@@ -59,12 +59,16 @@ func isPublic(a netip.Addr) bool {
 // That covers every redirect hop and a name that resolves to a private
 // address (also one that changes between lookups, DNS rebinding).
 func refusePrivate(_, address string, _ syscall.RawConn) error {
+	if ap, err := netip.ParseAddrPort(address); err == nil && dialAllowed(ap) {
+		return nil
+	}
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		host = address
 	}
-	if a, err := netip.ParseAddr(host); err == nil && isPublic(a) {
-		return nil
-	}
 	return &reasonError{msg: "refused to connect to " + host + ": " + ErrPrivateAddress.Error(), target: ErrPrivateAddress}
 }
+
+// dialAllowed decides for refusePrivate. Tests replace it, since every test
+// server listens on loopback.
+var dialAllowed = func(ap netip.AddrPort) bool { return isPublic(ap.Addr()) }
