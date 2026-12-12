@@ -20,7 +20,7 @@ func redactURL(raw string) string {
 }
 
 // feedCols is the column list scanFeed expects, in order.
-const feedCols = `id, kind, url, site_url, title, original_title, icon_url, folder_id,
+const feedCols = `id, user_id, kind, url, site_url, title, original_title, icon_url, folder_id,
 	etag, last_modified, last_fetched_at, next_fetch_at, interval_sec, error_count,
 	last_error, created_at, ttl_sec, initial_pending,
 	EXISTS (SELECT 1 FROM entries WHERE entries.feed_id = feeds.id)`
@@ -34,7 +34,7 @@ func scanFeed(r rowScanner) (Feed, error) {
 		folderID, lastFetched, interval                    sql.NullInt64
 		next, created                                      int64
 	)
-	err := r.Scan(&f.ID, &kind, &f.URL, &siteURL, &f.Title, &origTitle, &iconURL, &folderID,
+	err := r.Scan(&f.ID, &f.UserID, &kind, &f.URL, &siteURL, &f.Title, &origTitle, &iconURL, &folderID,
 		&etag, &lastMod, &lastFetched, &next, &interval, &f.ErrorCount, &lastEr, &created, &f.TTLSec,
 		&f.InitialPending, &f.HasEntries)
 	if err != nil {
@@ -81,18 +81,28 @@ func getFeed(ctx context.Context, q queryer, id int64) (Feed, error) {
 	return f, nil
 }
 
-// ListFeeds returns all feeds ordered by title (case-insensitive).
-func (s *SQLite) ListFeeds(ctx context.Context) ([]Feed, error) {
+// ListFeeds returns the user's feeds ordered by title (case-insensitive).
+func (s *userDB) ListFeeds(ctx context.Context) ([]Feed, error) {
 	feeds, err := queryFeeds(ctx, s.db,
-		`SELECT `+feedCols+` FROM feeds ORDER BY title COLLATE NOCASE, id`)
+		`SELECT `+feedCols+` FROM feeds WHERE user_id = ? ORDER BY title COLLATE NOCASE, id`, s.uid)
 	if err != nil {
 		return nil, fmt.Errorf("store: list feeds: %w", err)
 	}
 	return feeds, nil
 }
 
-// GetFeed returns one feed.
-func (s *SQLite) GetFeed(ctx context.Context, id int64) (Feed, error) {
+// GetFeed returns one of the user's feeds.
+func (s *userDB) GetFeed(ctx context.Context, id int64) (Feed, error) {
+	f, err := scanFeed(s.db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE id = ? AND user_id = ?`, id, s.uid))
+	if err != nil {
+		return Feed{}, fmt.Errorf("store: get feed %d: %w", id, classify(err))
+	}
+	return f, nil
+}
+
+// FeedByID returns one feed, whoever owns it: for the scheduler, which polls
+// every user's feeds.
+func (s *SQLite) FeedByID(ctx context.Context, id int64) (Feed, error) {
 	f, err := getFeed(ctx, s.db, id)
 	if err != nil {
 		return Feed{}, fmt.Errorf("store: get feed %d: %w", id, err)
@@ -100,9 +110,18 @@ func (s *SQLite) GetFeed(ctx context.Context, id int64) (Feed, error) {
 	return f, nil
 }
 
-// GetFeedByURL returns the feed subscribed at url (exact match).
-func (s *SQLite) GetFeedByURL(ctx context.Context, url string) (Feed, error) {
-	f, err := scanFeed(s.db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE url = ?`, url))
+// AllFeeds returns every user's feeds ordered by id: for the scheduler.
+func (s *SQLite) AllFeeds(ctx context.Context) ([]Feed, error) {
+	feeds, err := queryFeeds(ctx, s.db, `SELECT `+feedCols+` FROM feeds ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: all feeds: %w", err)
+	}
+	return feeds, nil
+}
+
+// GetFeedByURL returns the user's feed subscribed at url (exact match).
+func (s *userDB) GetFeedByURL(ctx context.Context, url string) (Feed, error) {
+	f, err := scanFeed(s.db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE user_id = ? AND url = ?`, s.uid, url))
 	if err != nil {
 		return Feed{}, fmt.Errorf("store: get feed by url %s: %w", redactURL(url), classify(err))
 	}
@@ -121,7 +140,7 @@ func (s *SQLite) GetFeedByURL(ctx context.Context, url string) (Feed, error) {
 // A pending subscription (f.InitialPending) is stored with the flag set, and
 // a non-empty f.LastError is stored as the feed's first failure (error_count
 // = 1).
-func (s *SQLite) CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, initialUnread int) (Feed, error) {
+func (s *userDB) CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, initialUnread int) (Feed, error) {
 	if err := validateNewFeed(f); err != nil {
 		return Feed{}, fmt.Errorf("store: create feed: %w", err)
 	}
@@ -150,9 +169,9 @@ func (s *SQLite) CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, 
 			`INSERT INTO feeds (user_id, kind, url, site_url, title, original_title, icon_url, folder_id,
 				etag, last_modified, last_fetched_at, next_fetch_at, created_at, ttl_sec,
 				initial_pending, error_count, last_error)
-			 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 RETURNING id`,
-			string(f.Kind), f.URL, nullStr(f.SiteURL), feedTitle(f), nullStr(f.OriginalTitle),
+			s.uid, string(f.Kind), f.URL, nullStr(f.SiteURL), feedTitle(f), nullStr(f.OriginalTitle),
 			nullStr(f.IconURL), nullID(f.FolderID), nullStr(f.ETag), nullStr(f.LastModified),
 			fetchedAt.Unix(), unixOrZero(f.NextFetchAt), s.now().Unix(), max(f.TTLSec, 0),
 			boolInt(f.InitialPending), errorCount, nullStr(f.LastError),
@@ -219,12 +238,12 @@ func insertInitialEntries(ctx context.Context, tx *sql.Tx, feedID int64, list []
 
 // RenameFeed sets the user-visible title. The title is trimmed; empty titles
 // are rejected with ErrInvalid.
-func (s *SQLite) RenameFeed(ctx context.Context, id int64, title string) error {
+func (s *userDB) RenameFeed(ctx context.Context, id int64, title string) error {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return fmt.Errorf("store: rename feed %d: empty title: %w", id, ErrInvalid)
 	}
-	if err := execOne(ctx, s.db, "feed", id, `UPDATE feeds SET title = ? WHERE id = ?`, title, id); err != nil {
+	if err := execOne(ctx, s.db, "feed", id, `UPDATE feeds SET title = ? WHERE id = ? AND user_id = ?`, title, id, s.uid); err != nil {
 		return fmt.Errorf("store: rename feed: %w", err)
 	}
 	return nil
@@ -232,12 +251,12 @@ func (s *SQLite) RenameFeed(ctx context.Context, id int64, title string) error {
 
 // MoveFeed sets the feed's folder; folderID 0 = uncategorized. It returns
 // ErrNotFound if either the feed or the folder does not exist.
-func (s *SQLite) MoveFeed(ctx context.Context, id, folderID int64) error {
+func (s *userDB) MoveFeed(ctx context.Context, id, folderID int64) error {
 	if folderID < 0 {
 		return fmt.Errorf("store: move feed %d: invalid folder id %d: %w", id, folderID, ErrInvalid)
 	}
 	if err := execOne(ctx, s.db, "feed", id,
-		`UPDATE feeds SET folder_id = ? WHERE id = ?`, nullID(folderID), id); err != nil {
+		`UPDATE feeds SET folder_id = ? WHERE id = ? AND user_id = ?`, nullID(folderID), id, s.uid); err != nil {
 		return fmt.Errorf("store: move feed %d to folder %d: %w", id, folderID, err)
 	}
 	return nil
@@ -246,7 +265,7 @@ func (s *SQLite) MoveFeed(ctx context.Context, id, folderID int64) error {
 // SetFeedInterval sets the per-feed poll interval in seconds; 0 = the
 // default interval of the feed's kind. Values below config.MinPollInterval
 // are rejected with ErrInvalid.
-func (s *SQLite) SetFeedInterval(ctx context.Context, id int64, sec int) error {
+func (s *userDB) SetFeedInterval(ctx context.Context, id int64, sec int) error {
 	if sec < 0 || (sec > 0 && time.Duration(sec)*time.Second < config.MinPollInterval) {
 		return fmt.Errorf("store: set interval of feed %d: %ds is below the minimum %s: %w",
 			id, sec, config.MinPollInterval, ErrInvalid)
@@ -255,7 +274,7 @@ func (s *SQLite) SetFeedInterval(ctx context.Context, id int64, sec int) error {
 	if sec > 0 {
 		v = sec
 	}
-	if err := execOne(ctx, s.db, "feed", id, `UPDATE feeds SET interval_sec = ? WHERE id = ?`, v, id); err != nil {
+	if err := execOne(ctx, s.db, "feed", id, `UPDATE feeds SET interval_sec = ? WHERE id = ? AND user_id = ?`, v, id, s.uid); err != nil {
 		return fmt.Errorf("store: set feed interval: %w", err)
 	}
 	return nil
@@ -263,21 +282,21 @@ func (s *SQLite) SetFeedInterval(ctx context.Context, id int64, sec int) error {
 
 // DeleteFeed removes the feed, all its entries (including later and favourite
 // ones) and their entry_tags rows, via ON DELETE CASCADE.
-func (s *SQLite) DeleteFeed(ctx context.Context, id int64) error {
-	if err := execOne(ctx, s.db, "feed", id, `DELETE FROM feeds WHERE id = ?`, id); err != nil {
+func (s *userDB) DeleteFeed(ctx context.Context, id int64) error {
+	if err := execOne(ctx, s.db, "feed", id, `DELETE FROM feeds WHERE id = ? AND user_id = ?`, id, s.uid); err != nil {
 		return fmt.Errorf("store: delete feed: %w", err)
 	}
 	return nil
 }
 
 // FeedEntryStats counts the feed's entries for the unsubscribe dialog.
-func (s *SQLite) FeedEntryStats(ctx context.Context, id int64) (FeedEntryStats, error) {
+func (s *userDB) FeedEntryStats(ctx context.Context, id int64) (FeedEntryStats, error) {
 	var st FeedEntryStats
 	err := s.db.QueryRowContext(ctx,
 		`SELECT
 			(SELECT count(*) FROM entries WHERE feed_id = f.id),
 			(SELECT count(*) FROM entries WHERE feed_id = f.id AND (is_later = 1 OR is_favourite = 1))
-		 FROM feeds f WHERE f.id = ?`, id).Scan(&st.Total, &st.Saved)
+		 FROM feeds f WHERE f.id = ? AND f.user_id = ?`, id, s.uid).Scan(&st.Total, &st.Saved)
 	if err != nil {
 		return FeedEntryStats{}, fmt.Errorf("store: entry stats of feed %d: %w", id, classify(err))
 	}
@@ -310,7 +329,7 @@ func (s *SQLite) UpdateFeedURL(ctx context.Context, id int64, url string) error 
 // With keepFailures the failure count and last error are kept instead: the
 // feed is waiting out a server's rate limit, and the stored failure is what
 // keeps later schedule changes from moving next earlier.
-func (s *SQLite) ChangeFeedURL(ctx context.Context, id int64, from, to string, next time.Time, keepFailures bool) error {
+func (s *userDB) ChangeFeedURL(ctx context.Context, id int64, from, to string, next time.Time, keepFailures bool) error {
 	if strings.TrimSpace(to) == "" {
 		return fmt.Errorf("store: change url of feed %d: empty URL: %w", id, ErrInvalid)
 	}
@@ -319,7 +338,7 @@ func (s *SQLite) ChangeFeedURL(ctx context.Context, id int64, from, to string, n
 			error_count = CASE WHEN ?4 THEN error_count ELSE 0 END,
 			last_error = CASE WHEN ?4 THEN last_error ELSE NULL END,
 			initial_pending = 1, next_fetch_at = ?2
-		 WHERE id = ?3 AND url = ?5`, to, unixOrZero(next), id, boolInt(keepFailures), from)
+		 WHERE id = ?3 AND url = ?5 AND user_id = ?6`, to, unixOrZero(next), id, boolInt(keepFailures), from, s.uid)
 	if err != nil {
 		return fmt.Errorf("store: change url of feed %d to %s: %w", id, redactURL(to), err)
 	}

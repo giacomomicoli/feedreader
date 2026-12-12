@@ -40,11 +40,11 @@ import (
 // running stores nothing once it answers (see writeFeed). A feed held back
 // because the outcome of its last poll could not be stored is released, as
 // by Refresh.
-func (s *Scheduler) SetMode(ctx context.Context, feedID int64, m resolve.Mode) (store.Feed, error) {
+func (s *Scheduler) SetMode(ctx context.Context, userID, feedID int64, m resolve.Mode) (store.Feed, error) {
 	if _, ok := resolve.ParseMode(string(m)); !ok {
 		return store.Feed{}, fmt.Errorf("sched: set mode of feed %d: unknown mode %q: %w", feedID, m, store.ErrInvalid)
 	}
-	f, changed, err := s.changeMode(ctx, feedID, m)
+	f, changed, err := s.changeMode(ctx, s.st.ForUser(userID), feedID, m)
 	if err != nil || !changed {
 		return f, err
 	}
@@ -57,10 +57,10 @@ func (s *Scheduler) SetMode(ctx context.Context, feedID int64, m resolve.Mode) (
 
 // changeMode is SetMode's write, under idGuard. changed reports whether the
 // feed's URL changed.
-func (s *Scheduler) changeMode(ctx context.Context, feedID int64, m resolve.Mode) (f store.Feed, changed bool, err error) {
+func (s *Scheduler) changeMode(ctx context.Context, us store.UserStore, feedID int64, m resolve.Mode) (f store.Feed, changed bool, err error) {
 	s.idGuard.Lock()
 	defer s.idGuard.Unlock()
-	f, err = s.st.GetFeed(ctx, feedID)
+	f, err = us.GetFeed(ctx, feedID)
 	if err != nil {
 		return store.Feed{}, false, fmt.Errorf("sched: set mode of feed %d: %w", feedID, err)
 	}
@@ -79,7 +79,7 @@ func (s *Scheduler) changeMode(ctx context.Context, feedID int64, m resolve.Mode
 	if s.rateLimitedFeed(f) && f.NextFetchAt.After(next) {
 		next, keep = f.NextFetchAt, true // the mode lists are served by the same host
 	}
-	if err := s.st.ChangeFeedURL(ctx, f.ID, f.URL, to, next, keep); err != nil {
+	if err := us.ChangeFeedURL(ctx, f.ID, f.URL, to, next, keep); err != nil {
 		return store.Feed{}, false, fmt.Errorf("sched: set mode of feed %d: %w", feedID, err)
 	}
 	if keep {
@@ -88,7 +88,7 @@ func (s *Scheduler) changeMode(ctx context.Context, feedID int64, m resolve.Mode
 		s.rateMu.Unlock()
 	}
 	s.log.Info("switched feed mode", "feed", f.ID, "from", redact(f.URL), "to", redact(to), "mode", m)
-	if f, err = s.st.GetFeed(ctx, feedID); err != nil {
+	if f, err = us.GetFeed(ctx, feedID); err != nil {
 		return store.Feed{}, false, fmt.Errorf("sched: set mode of feed %d: %w", feedID, err)
 	}
 	return f, true, nil

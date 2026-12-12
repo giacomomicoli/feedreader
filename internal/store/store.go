@@ -79,9 +79,11 @@ type DigestSources struct {
 	TagIDs    []int64
 }
 
-// Feed is a subscription plus its fetch state.
+// Feed is a subscription plus its fetch state. Every feed belongs to one
+// user; two users following the same URL have a feed each.
 type Feed struct {
 	ID            int64
+	UserID        int64 // owner
 	Kind          Kind
 	URL           string
 	SiteURL       string
@@ -242,6 +244,7 @@ type Transcript struct {
 // TranscriptJob is an entry whose transcript is queued (NextTranscript).
 type TranscriptJob struct {
 	EntryID  int64
+	UserID   int64  // owner of the entry's feed
 	URL      string // the entry's URL: the video's watch page
 	Attempts int    // failed attempts so far (TranscriptRetry)
 	// Rechecked is set once a check found no captions and queued the entry
@@ -463,50 +466,29 @@ type FeedEntryStats struct {
 // Store is the repository for all persistent state. Methods are safe for
 // concurrent use.
 //
+// A Store's own methods are the server's: the scheduler's, which polls every
+// user's feeds, and the accounts'. Everything a user owns (folders, feeds,
+// entries, tags, digests, transcripts, settings) is read and changed through
+// ForUser, whose UserStore only ever sees that user's rows.
+//
 // Every method that reads or changes one row by id returns an error wrapping
 // ErrNotFound when that row does not exist; methods that create or rename
 // return an error wrapping ErrConflict on a uniqueness violation.
 type Store interface {
 	Close() error
 
-	// --- Folders ---
+	// ForUser returns the store of one user's data. A row of another user
+	// is never read or changed through it: by id it does not exist
+	// (ErrNotFound), and lists leave it out. A user id that does not exist
+	// owns nothing.
+	ForUser(userID int64) UserStore
 
-	// ListFolders returns all folders ordered by position, then name
-	// (case-insensitive).
-	ListFolders(ctx context.Context) ([]Folder, error)
-	GetFolder(ctx context.Context, id int64) (Folder, error)
-	// CreateFolder returns ErrConflict if the name is taken (case-insensitive,
-	// as strings.EqualFold).
-	CreateFolder(ctx context.Context, name string) (Folder, error)
-	// RenameFolder returns ErrConflict if the name is taken, ErrNotFound if
-	// the folder does not exist.
-	RenameFolder(ctx context.Context, id int64, name string) error
-	// DeleteFolder removes the folder; its feeds become uncategorized.
-	DeleteFolder(ctx context.Context, id int64) error
+	// --- Feeds, for the scheduler ---
 
-	// --- Feeds ---
-
-	// ListFeeds returns all feeds ordered by title (case-insensitive).
-	ListFeeds(ctx context.Context) ([]Feed, error)
-	GetFeed(ctx context.Context, id int64) (Feed, error)
-	GetFeedByURL(ctx context.Context, url string) (Feed, error)
-	// CreateFeed atomically inserts the feed and all its entries. The
-	// initialUnread entries with the newest PublishedAt are unread; all other
-	// entries are stored read (read_at = f.FetchedAt). Entries sharing a GUID
-	// are collapsed (last one wins). Returns ErrConflict if the URL exists.
-	// A pending subscription (f.InitialPending) takes no entries
-	// (ErrInvalid otherwise).
-	CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, initialUnread int) (Feed, error)
-	RenameFeed(ctx context.Context, id int64, title string) error
-	// MoveFeed sets the feed's folder; folderID 0 = uncategorized.
-	MoveFeed(ctx context.Context, id, folderID int64) error
-	// SetFeedInterval sets the per-feed poll interval; 0 = the default of the
-	// feed's kind.
-	SetFeedInterval(ctx context.Context, id int64, sec int) error
-	// DeleteFeed removes the feed, all its entries (including later and
-	// favourite ones) and their entry_tags rows.
-	DeleteFeed(ctx context.Context, id int64) error
-	FeedEntryStats(ctx context.Context, id int64) (FeedEntryStats, error)
+	// FeedByID returns a feed whoever owns it.
+	FeedByID(ctx context.Context, id int64) (Feed, error)
+	// AllFeeds returns every user's feeds ordered by id.
+	AllFeeds(ctx context.Context) ([]Feed, error)
 
 	// --- Polling state ---
 
@@ -517,7 +499,6 @@ type Store interface {
 	// false if there is none.
 	NextFetchAfter(ctx context.Context, t time.Time) (time.Time, bool, error)
 	SetNextFetch(ctx context.Context, id int64, at time.Time) error
-	SetAllNextFetch(ctx context.Context, at time.Time) error
 	// AdvanceNextFetch moves the feed's next fetch to at only when at is
 	// earlier than the stored one, in one statement, so it never undoes an
 	// earlier fetch requested meanwhile (a Refresh). moved reports whether
@@ -547,6 +528,116 @@ type Store interface {
 	// UpdateFeedURL stores a permanently redirected feed URL. Returns
 	// ErrConflict if another feed already uses that URL.
 	UpdateFeedURL(ctx context.Context, id int64, url string) error
+	// SetFeedIcon stores an icon found for the feed outside its document (a
+	// YouTube channel's avatar). Polls keep it while the document has none.
+	SetFeedIcon(ctx context.Context, id int64, iconURL string) error
+
+	// IngestMinutes returns, sorted and distinct, the ingestion times
+	// (minutes of the day) of the digests that name feedID or folderID; 0
+	// matches nothing. These are the times at which a feed in that folder
+	// must be fetched besides its regular schedule.
+	IngestMinutes(ctx context.Context, feedID, folderID int64) ([]int, error)
+
+	// --- YouTube fallback ---
+
+	// KnownGUIDs returns which of guids (at most MaxKnownGUIDs, else
+	// ErrInvalid) the feed already has entries for, matched exactly.
+	KnownGUIDs(ctx context.Context, feedID int64, guids []string) (map[string]bool, error)
+	// InnerTubePause returns the pause after YouTube's last refusal of an
+	// InnerTube request, shared by the transcript queue and the YouTube
+	// fallback (the end of the pause TranscriptBlocked or
+	// RecordInnerTubeRefusal stored, and the streak of refusals).
+	InnerTubePause(ctx context.Context) (InnerTubePause, error)
+	// RecordInnerTubeRefusal stores a refusal of a YouTube fallback
+	// request: no InnerTube request (transcripts included) before until,
+	// and one more refusal in a row.
+	RecordInnerTubeRefusal(ctx context.Context, until time.Time) error
+	// RecordInnerTubeAnswer ends the streak of refusals after a YouTube
+	// fallback request that was not refused; the pause's end is kept.
+	RecordInnerTubeAnswer(ctx context.Context) error
+
+	// --- Transcripts, for the worker ---
+
+	// NextTranscript returns the queued entry whose transcript is due
+	// first: the one with the earliest DueAt, then the one with fewer
+	// attempts, then the lowest id, with the streak of refusals so far.
+	// Its DueAt may still lie ahead: callers fetch it only once that time
+	// has come. Entries of feeds whose transcript switch is off are
+	// skipped (frozen). ok is false when none is queued.
+	NextTranscript(ctx context.Context) (job TranscriptJob, ok bool, err error)
+	// RecordTranscript stores the outcome of an attempt at a queued entry's
+	// transcript, and its effect on the streak of refusals (see
+	// TranscriptResult.Requested), which it keeps even when the entry is
+	// gone. It returns ErrNotFound when the entry is not queued (it was
+	// deleted meanwhile, or its transcript is done) and ErrInvalid for an
+	// unknown outcome, a TranscriptOK without text, or an outcome that
+	// keeps the entry queued without a RetryAt.
+	RecordTranscript(ctx context.Context, entryID int64, r TranscriptResult) error
+
+	// --- Server settings ---
+
+	// ServerTranscripts returns the server's transcript switch
+	// (FR_TRANSCRIPTS) as the last RecordServerTranscripts stored it: on
+	// until recorded off.
+	ServerTranscripts(ctx context.Context) (bool, error)
+	// RecordServerTranscripts stores the server's transcript switch, as the
+	// transcript worker finds it when it starts. Recording it on after off
+	// restarts the queue age of every pending transcript at at (they were
+	// frozen meanwhile); it never queues anything.
+	RecordServerTranscripts(ctx context.Context, on bool, at time.Time) error
+}
+
+// UserStore is the repository of one user's data (Store.ForUser). Every
+// method reads and changes only that user's rows: another user's folder,
+// feed, entry, tag or digest does not exist for it.
+type UserStore interface {
+	// UserID returns the user whose data this is.
+	UserID() int64
+
+	// --- Folders ---
+
+	// ListFolders returns all folders ordered by position, then name
+	// (case-insensitive).
+	ListFolders(ctx context.Context) ([]Folder, error)
+	GetFolder(ctx context.Context, id int64) (Folder, error)
+	// CreateFolder returns ErrConflict if the name is taken (case-insensitive,
+	// as strings.EqualFold).
+	CreateFolder(ctx context.Context, name string) (Folder, error)
+	// RenameFolder returns ErrConflict if the name is taken, ErrNotFound if
+	// the folder does not exist.
+	RenameFolder(ctx context.Context, id int64, name string) error
+	// DeleteFolder removes the folder; its feeds become uncategorized.
+	DeleteFolder(ctx context.Context, id int64) error
+	// DeleteFolderIfEmpty removes the folder only while no feed is in it,
+	// atomically; deleted is false when it is in use or does not exist.
+	DeleteFolderIfEmpty(ctx context.Context, id int64) (deleted bool, err error)
+
+	// --- Feeds ---
+
+	// ListFeeds returns all feeds ordered by title (case-insensitive).
+	ListFeeds(ctx context.Context) ([]Feed, error)
+	GetFeed(ctx context.Context, id int64) (Feed, error)
+	GetFeedByURL(ctx context.Context, url string) (Feed, error)
+	// CreateFeed atomically inserts the feed and all its entries. The
+	// initialUnread entries with the newest PublishedAt are unread; all other
+	// entries are stored read (read_at = f.FetchedAt). Entries sharing a GUID
+	// are collapsed (last one wins). Returns ErrConflict if the URL exists.
+	// A pending subscription (f.InitialPending) takes no entries
+	// (ErrInvalid otherwise).
+	CreateFeed(ctx context.Context, f NewFeed, entries []NewEntry, initialUnread int) (Feed, error)
+	RenameFeed(ctx context.Context, id int64, title string) error
+	// MoveFeed sets the feed's folder; folderID 0 = uncategorized.
+	MoveFeed(ctx context.Context, id, folderID int64) error
+	// ScheduleAllFeeds makes every feed of the user due at at (Refresh all).
+	ScheduleAllFeeds(ctx context.Context, at time.Time) error
+	// SetFeedInterval sets the per-feed poll interval; 0 = the default of the
+	// feed's kind.
+	SetFeedInterval(ctx context.Context, id int64, sec int) error
+	// DeleteFeed removes the feed, all its entries (including later and
+	// favourite ones) and their entry_tags rows.
+	DeleteFeed(ctx context.Context, id int64) error
+	FeedEntryStats(ctx context.Context, id int64) (FeedEntryStats, error)
+
 	// ChangeFeedURL makes the feed follow the URL to instead of from, as a
 	// new subscription there whose first fetch is due at next: validators,
 	// <ttl> and failures are cleared and the feed becomes pending
@@ -556,9 +647,6 @@ type Store interface {
 	// keepFailures the failure count and last error stay instead (the feed
 	// is waiting out a rate limit until next).
 	ChangeFeedURL(ctx context.Context, id int64, from, to string, next time.Time, keepFailures bool) error
-	// SetFeedIcon stores an icon found for the feed outside its document (a
-	// YouTube channel's avatar). Polls keep it while the document has none.
-	SetFeedIcon(ctx context.Context, id int64, iconURL string) error
 
 	// --- Entries ---
 
@@ -634,47 +722,9 @@ type Store interface {
 	// DigestFeedIDs returns, sorted, the feeds a digest's ingestion time
 	// fetches: those it names and those in the folders it names.
 	DigestFeedIDs(ctx context.Context, id int64) ([]int64, error)
-	// IngestMinutes returns, sorted and distinct, the ingestion times
-	// (minutes of the day) of the digests that name feedID or folderID; 0
-	// matches nothing. These are the times at which a feed in that folder
-	// must be fetched besides its regular schedule.
-	IngestMinutes(ctx context.Context, feedID, folderID int64) ([]int, error)
-
-	// --- YouTube fallback ---
-
-	// KnownGUIDs returns which of guids (at most MaxKnownGUIDs, else
-	// ErrInvalid) the feed already has entries for, matched exactly.
-	KnownGUIDs(ctx context.Context, feedID int64, guids []string) (map[string]bool, error)
-	// InnerTubePause returns the pause after YouTube's last refusal of an
-	// InnerTube request, shared by the transcript queue and the YouTube
-	// fallback (the end of the pause TranscriptBlocked or
-	// RecordInnerTubeRefusal stored, and the streak of refusals).
-	InnerTubePause(ctx context.Context) (InnerTubePause, error)
-	// RecordInnerTubeRefusal stores a refusal of a YouTube fallback
-	// request: no InnerTube request (transcripts included) before until,
-	// and one more refusal in a row.
-	RecordInnerTubeRefusal(ctx context.Context, until time.Time) error
-	// RecordInnerTubeAnswer ends the streak of refusals after a YouTube
-	// fallback request that was not refused; the pause's end is kept.
-	RecordInnerTubeAnswer(ctx context.Context) error
 
 	// --- Transcripts ---
 
-	// NextTranscript returns the queued entry whose transcript is due
-	// first: the one with the earliest DueAt, then the one with fewer
-	// attempts, then the lowest id, with the streak of refusals so far.
-	// Its DueAt may still lie ahead: callers fetch it only once that time
-	// has come. Entries of feeds whose transcript switch is off are
-	// skipped (frozen). ok is false when none is queued.
-	NextTranscript(ctx context.Context) (job TranscriptJob, ok bool, err error)
-	// RecordTranscript stores the outcome of an attempt at a queued entry's
-	// transcript, and its effect on the streak of refusals (see
-	// TranscriptResult.Requested), which it keeps even when the entry is
-	// gone. It returns ErrNotFound when the entry is not queued (it was
-	// deleted meanwhile, or its transcript is done) and ErrInvalid for an
-	// unknown outcome, a TranscriptOK without text, or an outcome that
-	// keeps the entry queued without a RetryAt.
-	RecordTranscript(ctx context.Context, entryID int64, r TranscriptResult) error
 	// GetTranscript returns the entry's transcript, or ErrNotFound unless
 	// one was fetched (TranscriptOK).
 	GetTranscript(ctx context.Context, entryID int64) (Transcript, error)
@@ -700,15 +750,6 @@ type Store interface {
 	// on (from off) restarts the queue age of every pending transcript at
 	// at (they were frozen meanwhile); it never queues anything.
 	SetTranscriptsSetting(ctx context.Context, on bool, at time.Time) error
-	// ServerTranscripts returns the server's transcript switch
-	// (FR_TRANSCRIPTS) as the last RecordServerTranscripts stored it: on
-	// until recorded off.
-	ServerTranscripts(ctx context.Context) (bool, error)
-	// RecordServerTranscripts stores the server's transcript switch, as the
-	// transcript worker finds it when it starts. Recording it on after off
-	// restarts the queue age of every pending transcript at at (they were
-	// frozen meanwhile); it never queues anything.
-	RecordServerTranscripts(ctx context.Context, on bool, at time.Time) error
 	// FeedTranscripts returns the feed's transcript switch (on by default),
 	// or ErrNotFound.
 	FeedTranscripts(ctx context.Context, feedID int64) (bool, error)

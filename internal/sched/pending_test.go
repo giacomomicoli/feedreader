@@ -62,7 +62,7 @@ func TestPreview_ChannelFeedDownIsPendingWhenThePageConfirmsIt(t *testing.T) {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			fetcher := downFetcher(statusErr(chanFeedURL, code), namedChanPage())
 			s := newClockedScheduler(t, openStore(t), fetcher, newClock(t0))
-			p, err := s.Preview(t.Context(), chanFeedURL)
+			p, err := s.Preview(t.Context(), 1, chanFeedURL)
 			mustNoErr(t, err)
 			want := Preview{FeedURL: chanFeedURL, Kind: store.KindYouTube, Title: chanTitle, IconURL: wantAvatar(t), Pending: true}
 			if *p != want {
@@ -87,7 +87,7 @@ func TestPreview_PendingOffersTheCanonicalFeedURL(t *testing.T) {
 		return nil, statusErr(r.URL, http.StatusNotFound)
 	})
 	s := newClockedScheduler(t, openStore(t), fetcher, newClock(t0))
-	p, err := s.Preview(t.Context(), variant)
+	p, err := s.Preview(t.Context(), 1, variant)
 	mustNoErr(t, err)
 	if !p.Pending || p.FeedURL != chanFeedURL {
 		t.Errorf("preview = %+v, want pending at %s", p, chanFeedURL)
@@ -118,7 +118,7 @@ func TestPreview_NotPendingUnlessAConfirmedChannelFeedIsDown(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newClockedScheduler(t, openStore(t), tt.fetcher, newClock(t0))
-			p, err := s.Preview(t.Context(), tt.url)
+			p, err := s.Preview(t.Context(), 1, tt.url)
 			if err == nil {
 				t.Fatalf("preview = %+v, want the fetch error", p)
 			}
@@ -129,7 +129,7 @@ func TestPreview_NotPendingUnlessAConfirmedChannelFeedIsDown(t *testing.T) {
 	}
 	t.Run("the error is the feed's", func(t *testing.T) {
 		s := newClockedScheduler(t, openStore(t), downFetcher(statusErr(chanFeedURL, http.StatusNotFound), nil), newClock(t0))
-		_, err := s.Preview(t.Context(), chanFeedURL)
+		_, err := s.Preview(t.Context(), 1, chanFeedURL)
 		var se *fetch.StatusError
 		if !errors.As(err, &se) || se.URL != chanFeedURL {
 			t.Errorf("err = %v, want the feed's HTTP 404", err)
@@ -154,9 +154,9 @@ func TestPreview_HandlePageResolvedMomentsAgoConfirmsTheChannel(t *testing.T) {
 	st := openStore(t)
 	clock := newClock(t0)
 	s := newClockedScheduler(t, st, fetcher, clock)
-	res, err := resolve.New(s.ResolveFetcher()).Resolve(t.Context(), handle)
+	res, err := resolve.New(s.ResolveFetcher()).Resolve(WithUser(t.Context(), 1), handle)
 	mustNoErr(t, err)
-	p, err := s.Preview(t.Context(), res.Candidates[0].URL)
+	p, err := s.Preview(t.Context(), 1, res.Candidates[0].URL)
 	mustNoErr(t, err)
 	if !p.Pending || p.Title != chanTitle || p.IconURL != wantAvatar(t) {
 		t.Errorf("preview = %+v, want pending with the name and avatar from the handle page", p)
@@ -166,7 +166,7 @@ func TestPreview_HandlePageResolvedMomentsAgoConfirmsTheChannel(t *testing.T) {
 	}
 	// The confirmation is as short-lived as a cached preview.
 	clock.Advance(previewCacheTTL)
-	if _, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, AllowPending: true}); err != nil {
+	if _, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, AllowPending: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := callURLs(fetcher); len(got) != 4 || got[3] != chanPageURL {
@@ -191,7 +191,7 @@ func TestResolveFetcher_OnlyChannelPagesConfirmChannels(t *testing.T) {
 			if _, err := s.ResolveFetcher().Fetch(t.Context(), fetch.Request{URL: tc.url, Accept: fetch.HTMLAccept}); err != nil {
 				t.Fatal(err)
 			}
-			if ch, ok := s.channels.get(chanID, t0); ok {
+			if ch, ok := s.channels.get(1, chanID, t0); ok {
 				t.Errorf("channel confirmed by %s: %+v", tc.url, ch)
 			}
 		})
@@ -204,11 +204,11 @@ func TestSubscribe_PendingAfterPreviewStoresTheChannelWithoutEntries(t *testing.
 	clock := newClock(t0)
 	fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 	s := newClockedScheduler(t, st, fetcher, clock)
-	p, err := s.Preview(ctx, chanFeedURL)
+	p, err := s.Preview(ctx, 1, chanFeedURL)
 	mustNoErr(t, err)
 
 	clock.Advance(time.Minute)
-	feed, err := s.Subscribe(ctx, Subscription{FeedURL: p.FeedURL, IconURL: p.IconURL, AllowPending: true})
+	feed, err := s.Subscribe(ctx, 1, Subscription{FeedURL: p.FeedURL, IconURL: p.IconURL, AllowPending: true})
 	mustNoErr(t, err)
 	got := getFeed(t, st, feed.ID)
 	now := clock.Now()
@@ -240,7 +240,7 @@ func TestSubscribe_PendingAfterPreviewStoresTheChannelWithoutEntries(t *testing.
 func TestSubscribe_PendingTitleIsTheUsers(t *testing.T) {
 	st := openStore(t)
 	s := newClockedScheduler(t, st, downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage()), newClock(t0))
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, Title: " Mine ", AllowPending: true})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, Title: " Mine ", AllowPending: true})
 	mustNoErr(t, err)
 	if feed.Title != "Mine" {
 		t.Errorf("title = %q, want the user's", feed.Title)
@@ -253,7 +253,7 @@ func TestSubscribe_PendingWithoutAPreviewConfirmsTheChannelItself(t *testing.T) 
 	st := openStore(t)
 	fetcher := downFetcher(statusErr(chanFeedURL, http.StatusBadGateway), namedChanPage())
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, AllowPending: true})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, AllowPending: true})
 	mustNoErr(t, err)
 	if !feed.InitialPending {
 		t.Errorf("feed = %+v, want pending", feed)
@@ -267,13 +267,13 @@ func TestSubscribe_FeedBackUpSubscribesNormally(t *testing.T) {
 	st := openStore(t)
 	fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	p, err := s.Preview(t.Context(), chanFeedURL)
+	p, err := s.Preview(t.Context(), 1, chanFeedURL)
 	mustNoErr(t, err)
 	items := itemsNewestFirst("v", 2*config.InitialUnread, t0)
 	fetcher.setRespond(func(_ context.Context, r fetch.Request) (*fetch.Result, error) {
 		return ok(r.URL, atomDoc("Channel feed", items...)), nil
 	})
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: p.FeedURL, AllowPending: true})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: p.FeedURL, AllowPending: true})
 	mustNoErr(t, err)
 	if feed.InitialPending || feed.ErrorCount != 0 {
 		t.Errorf("feed = %+v, want a normal subscription", feed)
@@ -307,7 +307,7 @@ func TestSubscribe_AllowPendingIsOnlyConsent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			st := openStore(t)
 			s := newClockedScheduler(t, st, tt.fetcher, newClock(t0))
-			if feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: tt.url, AllowPending: true}); err == nil {
+			if feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: tt.url, AllowPending: true}); err == nil {
 				t.Fatalf("subscribed: %+v", feed)
 			}
 			if feeds, err := st.ListFeeds(t.Context()); err != nil || len(feeds) != 0 {
@@ -318,7 +318,7 @@ func TestSubscribe_AllowPendingIsOnlyConsent(t *testing.T) {
 	t.Run("without consent", func(t *testing.T) {
 		fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 		s := newClockedScheduler(t, openStore(t), fetcher, newClock(t0))
-		if _, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL}); err == nil {
+		if _, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL}); err == nil {
 			t.Fatal("subscribed without consent")
 		}
 		if got := callURLs(fetcher); len(got) != 1 {
@@ -332,10 +332,10 @@ func TestSubscribe_PendingTwiceIsConflict(t *testing.T) {
 	fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
 	sub := Subscription{FeedURL: chanFeedURL, AllowPending: true}
-	_, err := s.Subscribe(t.Context(), sub)
+	_, err := s.Subscribe(t.Context(), 1, sub)
 	mustNoErr(t, err)
 	before := fetcher.CallCount()
-	if _, err := s.Subscribe(t.Context(), sub); !errors.Is(err, store.ErrConflict) {
+	if _, err := s.Subscribe(t.Context(), 1, sub); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("second subscribe err = %v, want ErrConflict", err)
 	}
 	if fetcher.CallCount() != before {
@@ -351,7 +351,7 @@ func TestSubscribe_ConcurrentPendingSubscribesStoreOneFeed(t *testing.T) {
 	errs := make([]error, tries)
 	for i := range tries {
 		wg.Go(func() {
-			_, errs[i] = s.Subscribe(context.Background(), Subscription{FeedURL: chanFeedURL, AllowPending: true})
+			_, errs[i] = s.Subscribe(context.Background(), 1, Subscription{FeedURL: chanFeedURL, AllowPending: true})
 		})
 	}
 	wg.Wait()
@@ -371,11 +371,11 @@ func TestSubscribe_ConcurrentPendingSubscribesStoreOneFeed(t *testing.T) {
 
 // pendingSubscription stores a pending subscription of the channel at t0
 // through the scheduler and returns it with a fetcher to drive its polls.
-func pendingSubscription(t *testing.T, st store.Store, clock *testClock) (*Scheduler, *fakeFetcher, store.Feed) {
+func pendingSubscription(t *testing.T, st testStore, clock *testClock) (*Scheduler, *fakeFetcher, store.Feed) {
 	t.Helper()
 	fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 	s := newClockedScheduler(t, st, fetcher, clock)
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, AllowPending: true})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, AllowPending: true})
 	mustNoErr(t, err)
 	return s, fetcher, feed
 }

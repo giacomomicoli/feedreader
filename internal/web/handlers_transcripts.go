@@ -125,11 +125,11 @@ func newTranscriptStatus(id int64, st store.TranscriptState, sw sched.Transcript
 
 // transcriptStatusOf builds the status line of entry e, a video.
 func (s *server) transcriptStatusOf(ctx context.Context, e store.EntryView) (*transcriptStatusView, error) {
-	st, err := s.store.TranscriptStateOf(ctx, e.ID)
+	st, err := s.us(ctx).TranscriptStateOf(ctx, e.ID)
 	if err != nil {
 		return nil, fmt.Errorf("transcript state of entry %d: %w", e.ID, err)
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, e.FeedID)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), e.FeedID)
 	if err != nil {
 		return nil, fmt.Errorf("transcript switches of feed %d: %w", e.FeedID, err)
 	}
@@ -146,7 +146,7 @@ func (s *server) handleEntryTranscript(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	t, err := s.store.GetTranscript(r.Context(), id)
+	t, err := s.us(r.Context()).GetTranscript(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeError(w, r, http.StatusNotFound, "This entry has no transcript.")
@@ -172,7 +172,7 @@ func (s *server) handleTranscriptDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	t, err := s.store.GetTranscript(ctx, id)
+	t, err := s.us(ctx).GetTranscript(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeError(w, r, http.StatusNotFound, "This entry has no transcript.")
@@ -181,7 +181,7 @@ func (s *server) handleTranscriptDownload(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, fmt.Errorf("get transcript of entry %d: %w", id, err))
 		return
 	}
-	e, err := s.store.GetEntry(ctx, id)
+	e, err := s.us(ctx).GetEntry(ctx, id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -212,7 +212,7 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	reqErr := s.sched.RequestTranscript(ctx, id)
+	reqErr := s.sched.RequestTranscript(ctx, userID(ctx), id)
 	var refusal string
 	switch {
 	case reqErr == nil:
@@ -234,7 +234,7 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, entryHref(id), http.StatusSeeOther)
 		return
 	}
-	e, err := s.store.GetEntry(ctx, id)
+	e, err := s.us(ctx).GetEntry(ctx, id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -289,7 +289,7 @@ func (s *server) handleTranscriptsSetting(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	on := r.PostForm.Get("transcripts") == formChecked
-	err := s.sched.SetTranscripts(ctx, on)
+	err := s.sched.SetTranscripts(ctx, userID(ctx), on)
 	status, refusal := http.StatusOK, ""
 	switch {
 	case err == nil:
@@ -307,7 +307,7 @@ func (s *server) handleTranscriptsSetting(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, 0)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), 0)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("transcript switches: %w", err))
 		return
@@ -372,7 +372,7 @@ func (s *server) handleFeedTranscripts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	on := r.PostForm.Get("transcripts") == formChecked
-	if err := s.sched.SetFeedTranscripts(ctx, f.ID, on); err != nil {
+	if err := s.sched.SetFeedTranscripts(ctx, userID(ctx), f.ID, on); err != nil {
 		s.fail(w, r, fmt.Errorf("set transcripts of feed %d: %w", f.ID, err))
 		return
 	}
@@ -380,7 +380,7 @@ func (s *server) handleFeedTranscripts(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, settingsHref(f.ID), http.StatusSeeOther)
 		return
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, f.ID)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), f.ID)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("transcript switches of feed %d: %w", f.ID, err))
 		return

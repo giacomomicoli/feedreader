@@ -3,6 +3,7 @@ package sched
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -224,10 +225,36 @@ func rssDoc(title string, ttlMinutes int, items ...item) []byte {
 
 // --- store and scheduler ---
 
-// openStore opens a fresh SQLite database in a temporary directory.
-func openStore(t *testing.T) *store.SQLite {
+// testStore is the system store plus user 1's view of it, so tests can
+// seed user data and drive the scheduler through one value.
+type testStore interface {
+	store.Store
+	store.UserStore
+}
+
+type sqliteUser1 struct {
+	*store.SQLite
+	store.UserStore
+	path string
+}
+
+// allowFeedIDReuse makes the next new feed take the highest id not in use,
+// as feed ids could be reused before they were AUTOINCREMENT. It lets the
+// tests show that writes stay guarded against a reused id all the same.
+func allowFeedIDReuse(t *testing.T, st testStore) {
 	t.Helper()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "feedreader.db"))
+	db, err := sql.Open("sqlite", st.(sqliteUser1).path)
+	mustNoErr(t, err)
+	defer db.Close()
+	_, err = db.ExecContext(t.Context(), `DELETE FROM sqlite_sequence WHERE name = 'feeds'`)
+	mustNoErr(t, err)
+}
+
+// openStore opens a fresh SQLite database in a temporary directory.
+func openStore(t *testing.T) testStore {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "feedreader.db")
+	st, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("OpenSQLite: %v", err)
 	}
@@ -236,7 +263,7 @@ func openStore(t *testing.T) *store.SQLite {
 			t.Errorf("Close: %v", err)
 		}
 	})
-	return st
+	return sqliteUser1{SQLite: st, UserStore: st.ForUser(1), path: path}
 }
 
 // syncBuffer is a goroutine-safe log sink.
@@ -379,13 +406,13 @@ func newClockedScheduler(t *testing.T, st store.Store, f Fetcher, c *testClock) 
 
 // addFeed subscribes url directly in the store (bypassing the scheduler),
 // with entries derived from items and the given next fetch time.
-func addFeed(t *testing.T, st store.Store, url string, next time.Time, items ...item) store.Feed {
+func addFeed(t *testing.T, st testStore, url string, next time.Time, items ...item) store.Feed {
 	t.Helper()
 	return addFeedOfKind(t, st, store.KindRSS, url, next, items...)
 }
 
 // addFeedOfKind is addFeed for a feed of the given kind.
-func addFeedOfKind(t *testing.T, st store.Store, kind store.Kind, url string, next time.Time, items ...item) store.Feed {
+func addFeedOfKind(t *testing.T, st testStore, kind store.Kind, url string, next time.Time, items ...item) store.Feed {
 	t.Helper()
 	entries := make([]store.NewEntry, len(items))
 	for i, it := range items {
@@ -407,7 +434,7 @@ func addFeedOfKind(t *testing.T, st store.Store, kind store.Kind, url string, ne
 	return f
 }
 
-func getFeed(t *testing.T, st store.Store, id int64) store.Feed {
+func getFeed(t *testing.T, st testStore, id int64) store.Feed {
 	t.Helper()
 	f, err := st.GetFeed(context.Background(), id)
 	if err != nil {
@@ -417,7 +444,7 @@ func getFeed(t *testing.T, st store.Store, id int64) store.Feed {
 }
 
 // feedEntries returns the feed's stored entries keyed by GUID.
-func feedEntries(t *testing.T, st store.Store, feedID int64) map[string]store.EntryView {
+func feedEntries(t *testing.T, st testStore, feedID int64) map[string]store.EntryView {
 	t.Helper()
 	page, err := st.ListEntries(context.Background(), store.ListQuery{
 		Scope: store.Scope{Kind: store.ScopeFeed, ID: feedID}, Limit: 1000})

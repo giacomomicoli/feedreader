@@ -95,8 +95,8 @@ func scopeFilter(s Scope) (string, []any, error) {
 // the cursor, so entries changing state between pages cause neither gaps nor
 // duplicates. Tags for the page are loaded with one extra query. Returns
 // ErrInvalid for an unknown scope or a non-positive Limit.
-func (s *SQLite) ListEntries(ctx context.Context, q ListQuery) (Page, error) {
-	query, args, err := listQuerySQL(q)
+func (s *userDB) ListEntries(ctx context.Context, q ListQuery) (Page, error) {
+	query, args, err := listQuerySQL(q, s.uid)
 	if err != nil {
 		return Page{}, fmt.Errorf("store: list entries: %w", err)
 	}
@@ -120,24 +120,25 @@ func (s *SQLite) ListEntries(ctx context.Context, q ListQuery) (Page, error) {
 	return p, nil
 }
 
-// listQuerySQL builds the grid query for q. It fetches Limit+1 rows so the
-// caller can tell whether another page exists. A digest has a query of its
-// own (see digestListSQL).
-func listQuerySQL(q ListQuery) (string, []any, error) {
+// listQuerySQL builds the grid query for q over the entries of user uid's
+// feeds. It fetches Limit+1 rows so the caller can tell whether another page
+// exists. A digest has a query of its own (see digestListSQL).
+func listQuerySQL(q ListQuery, uid int64) (string, []any, error) {
 	if q.Limit <= 0 {
 		return "", nil, fmt.Errorf("limit %d: %w", q.Limit, ErrInvalid)
 	}
 	if q.Scope.Kind == ScopeDigest {
-		query, args := digestListSQL(q)
+		query, args := digestListSQL(q, uid)
 		return query, args, nil
 	}
 	where, args, err := scopeFilter(q.Scope)
 	if err != nil {
 		return "", nil, err
 	}
+	args = append([]any{uid}, args...)
 	var sb strings.Builder
 	sb.WriteString(entryViewSelect)
-	sb.WriteString("\n\tWHERE ")
+	sb.WriteString("\n\tWHERE f.user_id = ? AND ")
 	sb.WriteString(where)
 	if q.UnreadOnly && !q.Scope.IgnoresReadFilter() {
 		sb.WriteString(" AND e.is_read = 0")
@@ -211,9 +212,10 @@ func attachTags(ctx context.Context, q queryer, views []EntryView) error {
 	return nil
 }
 
-// GetEntry returns one entry with its feed fields and tags.
-func (s *SQLite) GetEntry(ctx context.Context, id int64) (EntryView, error) {
-	v, err := scanEntryView(s.db.QueryRowContext(ctx, entryViewSelect+` WHERE e.id = ?`, id))
+// GetEntry returns one entry of the user's feeds with its feed fields and
+// tags.
+func (s *userDB) GetEntry(ctx context.Context, id int64) (EntryView, error) {
+	v, err := scanEntryView(s.db.QueryRowContext(ctx, entryViewSelect+` WHERE e.id = ? AND f.user_id = ?`, id, s.uid))
 	if err != nil {
 		return EntryView{}, fmt.Errorf("store: get entry %d: %w", id, classify(err))
 	}
@@ -226,14 +228,14 @@ func (s *SQLite) GetEntry(ctx context.Context, id int64) (EntryView, error) {
 
 // SetRead marks one entry read (read_at = at, or now if at is zero) or unread
 // (read_at = NULL). It never touches is_later or is_favourite.
-func (s *SQLite) SetRead(ctx context.Context, id int64, read bool, at time.Time) error {
+func (s *userDB) SetRead(ctx context.Context, id int64, read bool, at time.Time) error {
 	var err error
 	if read {
 		err = execOne(ctx, s.db, "entry", id,
-			`UPDATE entries SET is_read = 1, read_at = ? WHERE id = ?`, s.orNow(at).Unix(), id)
+			`UPDATE entries SET is_read = 1, read_at = ? WHERE id = ? AND `+ownEntry, s.orNow(at).Unix(), id, s.uid)
 	} else {
 		err = execOne(ctx, s.db, "entry", id,
-			`UPDATE entries SET is_read = 0, read_at = NULL WHERE id = ?`, id)
+			`UPDATE entries SET is_read = 0, read_at = NULL WHERE id = ? AND `+ownEntry, id, s.uid)
 	}
 	if err != nil {
 		return fmt.Errorf("store: set read=%t: %w", read, err)
@@ -242,31 +244,33 @@ func (s *SQLite) SetRead(ctx context.Context, id int64, read bool, at time.Time)
 }
 
 // SetLater sets is_later; it never changes the read state.
-func (s *SQLite) SetLater(ctx context.Context, id int64, on bool) error {
+func (s *userDB) SetLater(ctx context.Context, id int64, on bool) error {
 	if err := execOne(ctx, s.db, "entry", id,
-		`UPDATE entries SET is_later = ? WHERE id = ?`, boolInt(on), id); err != nil {
+		`UPDATE entries SET is_later = ? WHERE id = ? AND `+ownEntry, boolInt(on), id, s.uid); err != nil {
 		return fmt.Errorf("store: set later=%t: %w", on, err)
 	}
 	return nil
 }
 
 // SetFavourite sets is_favourite; it never changes the read state.
-func (s *SQLite) SetFavourite(ctx context.Context, id int64, on bool) error {
+func (s *userDB) SetFavourite(ctx context.Context, id int64, on bool) error {
 	if err := execOne(ctx, s.db, "entry", id,
-		`UPDATE entries SET is_favourite = ? WHERE id = ?`, boolInt(on), id); err != nil {
+		`UPDATE entries SET is_favourite = ? WHERE id = ? AND `+ownEntry, boolInt(on), id, s.uid); err != nil {
 		return fmt.Errorf("store: set favourite=%t: %w", on, err)
 	}
 	return nil
 }
 
-// MaxEntryID returns the largest entry id stored so far, or 0 when there are
-// no entries. Entry ids only grow and are never reused (AUTOINCREMENT, see
-// migration 0003), and writers are serialized, so every entry committed after
-// this call gets a larger id: read it before listing a scope and pass it to
-// MarkScopeReadUpTo.
-func (s *SQLite) MaxEntryID(ctx context.Context) (int64, error) {
+// MaxEntryID returns the largest id of the user's entries stored so far, or
+// 0 when there are none. Entry ids only grow and are never reused
+// (AUTOINCREMENT, see migration 0003), and writers are serialized, so every
+// entry committed after this call gets a larger id: read it before listing a
+// scope and pass it to MarkScopeReadUpTo. Other users' entries are not
+// looked at, so the value tells nothing about them.
+func (s *userDB) MaxEntryID(ctx context.Context) (int64, error) {
 	var id int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM entries`).Scan(&id); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(e.id), 0)
+		FROM feeds f CROSS JOIN entries e ON e.feed_id = f.id WHERE f.user_id = ?`, s.uid).Scan(&id); err != nil {
 		return 0, fmt.Errorf("store: max entry id: %w", err)
 	}
 	return id, nil
@@ -277,7 +281,7 @@ func (s *SQLite) MaxEntryID(ctx context.Context) (int64, error) {
 // MaxEntryID before the page was listed, entries stored after that, which the
 // user has not seen, stay unread whatever their fetched_at. A non-positive
 // maxID matches nothing. Returns rows changed.
-func (s *SQLite) MarkScopeReadUpTo(ctx context.Context, sc Scope, maxID int64, at time.Time) (int64, error) {
+func (s *userDB) MarkScopeReadUpTo(ctx context.Context, sc Scope, maxID int64, at time.Time) (int64, error) {
 	where, args, err := scopeFilter(sc)
 	if err != nil {
 		return 0, fmt.Errorf("store: mark scope read: %w", err)
@@ -285,11 +289,11 @@ func (s *SQLite) MarkScopeReadUpTo(ctx context.Context, sc Scope, maxID int64, a
 	if maxID <= 0 {
 		return 0, nil
 	}
-	args = append([]any{s.orNow(at).Unix(), maxID}, args...)
+	args = append([]any{s.orNow(at).Unix(), s.uid, maxID}, args...)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE entries AS e SET is_read = 1, read_at = ?
 		 FROM feeds AS f
-		 WHERE f.id = e.feed_id AND e.is_read = 0 AND e.id <= ? AND `+where, args...)
+		 WHERE f.id = e.feed_id AND f.user_id = ? AND e.is_read = 0 AND e.id <= ? AND `+where, args...)
 	if err != nil {
 		return 0, fmt.Errorf("store: mark %s %d read: %w", sc.Kind, sc.ID, err)
 	}
@@ -300,22 +304,22 @@ func (s *SQLite) MarkScopeReadUpTo(ctx context.Context, sc Scope, maxID int64, a
 	return n, nil
 }
 
-// unreadCountsSQL answers every sidebar badge in one statement: a row
-// ("feed", feed id, folder id, feed kind, unread count) per feed, each
+// unreadCountsSQL answers every sidebar badge of user ?1 in one statement: a
+// row ("feed", feed id, folder id, feed kind, unread count) per feed, each
 // count answered from the covering partial index entries_unread, then a row
 // ("digest", digest id, NULL, NULL, unread count) per digest with unread
 // entries (see digestUnreadSQL).
 const unreadCountsSQL = `SELECT 'feed', f.id, f.folder_id, f.kind,
 		(SELECT count(*) FROM entries e WHERE e.feed_id = f.id AND e.is_read = 0)
-	FROM feeds f
+	FROM feeds f WHERE f.user_id = ?1
 	UNION ALL
 	SELECT 'digest', digest_id, NULL, NULL, count(*) FROM (` + digestUnreadSQL + `) GROUP BY digest_id`
 
 // UnreadCounts computes all sidebar badges with a single query; folder and
 // overall totals are summed from the per-feed rows. Feeds, folders and
 // digests without unread entries are absent from the maps.
-func (s *SQLite) UnreadCounts(ctx context.Context) (UnreadCounts, error) {
-	rows, err := s.db.QueryContext(ctx, unreadCountsSQL)
+func (s *userDB) UnreadCounts(ctx context.Context) (UnreadCounts, error) {
+	rows, err := s.db.QueryContext(ctx, unreadCountsSQL, s.uid)
 	if err != nil {
 		return UnreadCounts{}, fmt.Errorf("store: unread counts: %w", err)
 	}
@@ -352,6 +356,10 @@ func (s *SQLite) UnreadCounts(ctx context.Context) (UnreadCounts, error) {
 	}
 	return c, nil
 }
+
+// ownEntry narrows an UPDATE of entries to the user's own: its argument is
+// the user id.
+const ownEntry = `feed_id IN (SELECT id FROM feeds WHERE user_id = ?)`
 
 // orNow returns t, or the store clock's current time when t is zero.
 func (s *SQLite) orNow(t time.Time) time.Time {

@@ -12,12 +12,13 @@ import (
 var t0 = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 
 // openTest opens a fresh database in a temporary directory.
-func openTest(t *testing.T) *SQLite {
+func openTest(t *testing.T) *testDB {
 	t.Helper()
-	s, err := OpenSQLite(filepath.Join(t.TempDir(), "feedreader.db"))
+	db, err := OpenSQLite(filepath.Join(t.TempDir(), "feedreader.db"))
 	if err != nil {
 		t.Fatalf("OpenSQLite: %v", err)
 	}
+	s := asUser1(db)
 	s.now = func() time.Time { return t0 }
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
@@ -66,7 +67,7 @@ func newFeed(url string, kind Kind) NewFeed {
 	}
 }
 
-func mustCreateFeed(t *testing.T, s *SQLite, nf NewFeed, entries []NewEntry, initialUnread int) Feed {
+func mustCreateFeed(t *testing.T, s *testDB, nf NewFeed, entries []NewEntry, initialUnread int) Feed {
 	t.Helper()
 	f, err := s.CreateFeed(t.Context(), nf, entries, initialUnread)
 	if err != nil {
@@ -75,7 +76,7 @@ func mustCreateFeed(t *testing.T, s *SQLite, nf NewFeed, entries []NewEntry, ini
 	return f
 }
 
-func mustFolder(t *testing.T, s *SQLite, name string) Folder {
+func mustFolder(t *testing.T, s *testDB, name string) Folder {
 	t.Helper()
 	f, err := s.CreateFolder(t.Context(), name)
 	if err != nil {
@@ -85,7 +86,7 @@ func mustFolder(t *testing.T, s *SQLite, name string) Folder {
 }
 
 // entryID returns the id of the entry (feedID, guid).
-func entryID(t *testing.T, s *SQLite, feedID int64, guid string) int64 {
+func entryID(t *testing.T, s *testDB, feedID int64, guid string) int64 {
 	t.Helper()
 	var id int64
 	err := s.db.QueryRowContext(t.Context(),
@@ -97,7 +98,7 @@ func entryID(t *testing.T, s *SQLite, feedID int64, guid string) int64 {
 }
 
 // entryByGUID loads the entry (feedID, guid).
-func entryByGUID(t *testing.T, s *SQLite, feedID int64, guid string) EntryView {
+func entryByGUID(t *testing.T, s *testDB, feedID int64, guid string) EntryView {
 	t.Helper()
 	v, err := s.GetEntry(t.Context(), entryID(t, s, feedID, guid))
 	if err != nil {
@@ -107,7 +108,7 @@ func entryByGUID(t *testing.T, s *SQLite, feedID int64, guid string) EntryView {
 }
 
 // countRows counts rows of a table matching an optional WHERE clause.
-func countRows(t *testing.T, s *SQLite, table, where string, args ...any) int {
+func countRows(t *testing.T, s *testDB, table, where string, args ...any) int {
 	t.Helper()
 	q := "SELECT count(*) FROM " + table
 	if where != "" {
@@ -121,7 +122,7 @@ func countRows(t *testing.T, s *SQLite, table, where string, args ...any) int {
 }
 
 // listAll pages through q until HasMore is false and returns every entry.
-func listAll(t *testing.T, s *SQLite, q ListQuery) []EntryView {
+func listAll(t *testing.T, s *testDB, q ListQuery) []EntryView {
 	t.Helper()
 	var all []EntryView
 	for range 10000 {
@@ -161,3 +162,14 @@ func tagNames(tags []Tag) []string {
 	}
 	return out
 }
+
+// testDB is a store as the tests use it: the server's methods (polling,
+// accounts) and user 1's data side by side. Every row a test creates through
+// it belongs to user 1.
+type testDB struct {
+	*SQLite
+	UserStore
+}
+
+// asUser1 wraps s for the tests.
+func asUser1(s *SQLite) *testDB { return &testDB{SQLite: s, UserStore: s.ForUser(1)} }

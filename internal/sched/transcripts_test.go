@@ -221,7 +221,7 @@ type recorded struct {
 // transcriptStore wraps a store: it records the outcomes the worker stores,
 // tells when the worker found the queue empty, and can fail calls.
 type transcriptStore struct {
-	store.Store
+	testStore
 	mu        sync.Mutex
 	records   []recorded
 	idle      int   // NextTranscript calls that found nothing queued
@@ -237,7 +237,7 @@ func (s *transcriptStore) NextTranscript(ctx context.Context) (store.TranscriptJ
 	if err != nil {
 		return store.TranscriptJob{}, false, err
 	}
-	job, ok, err := s.Store.NextTranscript(ctx)
+	job, ok, err := s.testStore.NextTranscript(ctx)
 	if err == nil && !ok {
 		s.mu.Lock()
 		s.idle++
@@ -254,7 +254,7 @@ func (s *transcriptStore) RecordTranscript(ctx context.Context, entryID int64, r
 	if err != nil {
 		return err
 	}
-	if err := s.Store.RecordTranscript(ctx, entryID, r); err != nil {
+	if err := s.testStore.RecordTranscript(ctx, entryID, r); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -301,7 +301,7 @@ type transcriptEnv struct {
 
 func newTranscriptEnv(t *testing.T, hold time.Duration) *transcriptEnv {
 	t.Helper()
-	st := &transcriptStore{Store: openStore(t)}
+	st := &transcriptStore{testStore: openStore(t)}
 	cfg := config.Default()
 	cfg.Transcripts = true
 	s := New(st, staticFetcher(nil, errors.New("no feed fetch expected")), cfg, nil)
@@ -1312,7 +1312,7 @@ func TestRunTranscripts_MakesNoRequestWithoutNewVideos(t *testing.T) {
 func TestPoll_QueuesTheTranscriptsOfNewYouTubeVideos(t *testing.T) {
 	body, err := os.ReadFile("testdata/youtube.xml")
 	mustNoErr(t, err)
-	queued := func(t *testing.T, st store.Store) []string {
+	queued := func(t *testing.T, st testStore) []string {
 		t.Helper()
 		var urls []string
 		for {
@@ -1392,7 +1392,7 @@ func TestSubscribe_NeverQueuesTranscripts(t *testing.T) {
 	s := New(st, routeFetcher(map[string]*fetch.Result{channelURL: ok(channelURL, body)}), cfg, testLogger(t))
 	// Every switch on: only the initial add itself keeps the queue empty.
 	mustNoErr(t, st.SetTranscriptsSetting(t.Context(), true, t0))
-	if _, err := s.Subscribe(t.Context(), Subscription{FeedURL: channelURL}); err != nil {
+	if _, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: channelURL}); err != nil {
 		t.Fatal(err)
 	}
 	if job, ok, err := st.NextTranscript(t.Context()); ok || err != nil {

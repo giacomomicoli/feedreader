@@ -42,7 +42,7 @@ func (s *server) loadScope(ctx context.Context, sc store.Scope) (scopeMeta, erro
 	case store.ScopeFavourites:
 		m.title = "Favourites"
 	case store.ScopeFolder:
-		f, err := s.store.GetFolder(ctx, sc.ID)
+		f, err := s.us(ctx).GetFolder(ctx, sc.ID)
 		if err != nil {
 			return m, fmt.Errorf("get folder %d: %w", sc.ID, err)
 		}
@@ -51,24 +51,24 @@ func (s *server) loadScope(ctx context.Context, sc store.Scope) (scopeMeta, erro
 			m.subtitle = "Folder, " + strings.ToLower(sectionLabel(sc.FeedKind)) + " only"
 		}
 	case store.ScopeFeed:
-		f, err := s.store.GetFeed(ctx, sc.ID)
+		f, err := s.us(ctx).GetFeed(ctx, sc.ID)
 		if err != nil {
 			return m, fmt.Errorf("get feed %d: %w", sc.ID, err)
 		}
 		m.title, m.subtitle = f.Title, kindLabel(f.Kind)
 		m.pending, m.pendingNext = waitingFeed(f), f.NextFetchAt
 	case store.ScopeTag:
-		t, err := s.store.GetTag(ctx, sc.ID)
+		t, err := s.us(ctx).GetTag(ctx, sc.ID)
 		if err != nil {
 			return m, fmt.Errorf("get tag %d: %w", sc.ID, err)
 		}
 		m.title, m.subtitle = t.Name, "Tag"
 	case store.ScopeDigest:
-		d, err := s.store.GetDigest(ctx, sc.ID)
+		d, err := s.us(ctx).GetDigest(ctx, sc.ID)
 		if err != nil {
 			return m, fmt.Errorf("get digest %d: %w", sc.ID, err)
 		}
-		src, err := s.store.DigestSources(ctx, sc.ID)
+		src, err := s.us(ctx).DigestSources(ctx, sc.ID)
 		if err != nil {
 			return m, fmt.Errorf("sources of digest %d: %w", sc.ID, err)
 		}
@@ -106,7 +106,7 @@ func listQuery(sc store.Scope, filter string, after *store.Cursor) store.ListQue
 // loadGrid fetches one page of cards. back is the page cards return to
 // after non-htmx actions.
 func (s *server) loadGrid(ctx context.Context, sc store.Scope, filter string, after *store.Cursor, back string) (gridView, error) {
-	page, err := s.store.ListEntries(ctx, listQuery(sc, filter, after))
+	page, err := s.us(ctx).ListEntries(ctx, listQuery(sc, filter, after))
 	if err != nil {
 		return gridView{}, fmt.Errorf("list entries: %w", err)
 	}
@@ -151,7 +151,7 @@ func (s *server) buildScopeView(ctx context.Context, m scopeMeta, filter string,
 	case v.IsDigest:
 		v.SettingsHref = digestHref(sc.ID)
 	}
-	feeds, err := s.store.ListFeeds(ctx)
+	feeds, err := s.us(ctx).ListFeeds(ctx)
 	if err != nil {
 		return v, fmt.Errorf("list feeds: %w", err)
 	}
@@ -166,7 +166,7 @@ func (s *server) buildScopeView(ctx context.Context, m scopeMeta, filter string,
 		v.Grid = gridView{NoFeeds: true}
 		return v, nil
 	}
-	counts, err := s.store.UnreadCounts(ctx)
+	counts, err := s.us(ctx).UnreadCounts(ctx)
 	if err != nil {
 		return v, fmt.Errorf("unread counts: %w", err)
 	}
@@ -176,7 +176,7 @@ func (s *server) buildScopeView(ctx context.Context, m scopeMeta, filter string,
 	// The watermark is read before the entries are listed: every entry
 	// stored after this point has a larger id, so "Mark all as read" leaves
 	// it unread whatever its fetch time or the clock says.
-	if v.UpTo, err = s.store.MaxEntryID(ctx); err != nil {
+	if v.UpTo, err = s.us(ctx).MaxEntryID(ctx); err != nil {
 		return v, fmt.Errorf("max entry id: %w", err)
 	}
 	v.Grid, err = s.loadGrid(ctx, sc, filter, after, v.Href)
@@ -194,7 +194,7 @@ func (s *server) buildScopeView(ctx context.Context, m scopeMeta, filter string,
 // moveFolders lists the folders feed id can be moved to from its page, its
 // current one selected, or nil when there is no folder at all.
 func (s *server) moveFolders(ctx context.Context, feeds []store.Feed, id int64) ([]folderOption, error) {
-	folders, err := s.store.ListFolders(ctx)
+	folders, err := s.us(ctx).ListFolders(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list folders: %w", err)
 	}
@@ -275,7 +275,7 @@ func (s *server) handleEntry(w http.ResponseWriter, r *http.Request) {
 // transcript shown in that tab when it is the Transcription tab.
 func (s *server) renderEntry(w http.ResponseWriter, r *http.Request, id int64, tab string, t *transcriptView) {
 	ctx := r.Context()
-	e, err := s.store.GetEntry(ctx, id)
+	e, err := s.us(ctx).GetEntry(ctx, id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -310,17 +310,17 @@ func (s *server) handleEntryAction(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	switch r.PathValue("action") {
 	case "read":
-		err = s.store.SetRead(ctx, id, true, s.now())
+		err = s.us(ctx).SetRead(ctx, id, true, s.now())
 	case "unread":
-		err = s.store.SetRead(ctx, id, false, time.Time{})
+		err = s.us(ctx).SetRead(ctx, id, false, time.Time{})
 	case "later":
-		err = s.store.SetLater(ctx, id, true)
+		err = s.us(ctx).SetLater(ctx, id, true)
 	case "unlater":
-		err = s.store.SetLater(ctx, id, false)
+		err = s.us(ctx).SetLater(ctx, id, false)
 	case "favourite":
-		err = s.store.SetFavourite(ctx, id, true)
+		err = s.us(ctx).SetFavourite(ctx, id, true)
 	case "unfavourite":
-		err = s.store.SetFavourite(ctx, id, false)
+		err = s.us(ctx).SetFavourite(ctx, id, false)
 	default:
 		s.handleNotFound(w, r)
 		return
@@ -354,11 +354,11 @@ func (s *server) handleAddTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.store.GetEntry(ctx, id); err != nil {
+	if _, err := s.us(ctx).GetEntry(ctx, id); err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
 	}
-	if _, err := s.store.AddEntryTag(ctx, id, name); err != nil {
+	if _, err := s.us(ctx).AddEntryTag(ctx, id, name); err != nil {
 		s.fail(w, r, fmt.Errorf("tag entry %d: %w", id, err))
 		return
 	}
@@ -381,7 +381,7 @@ func (s *server) handleRemoveTag(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.store.RemoveEntryTag(r.Context(), id, tagID); err != nil {
+	if err := s.us(r.Context()).RemoveEntryTag(r.Context(), id, tagID); err != nil {
 		s.fail(w, r, fmt.Errorf("untag entry %d: %w", id, err))
 		return
 	}
@@ -391,7 +391,7 @@ func (s *server) handleRemoveTag(w http.ResponseWriter, r *http.Request) {
 // respondCard answers a per-entry action: the card plus OOB counts for htmx,
 // a 303 back to the originating page otherwise.
 func (s *server) respondCard(w http.ResponseWriter, r *http.Request, id int64) {
-	e, err := s.store.GetEntry(r.Context(), id)
+	e, err := s.us(r.Context()).GetEntry(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -417,7 +417,7 @@ func (s *server) handleSuggestTags(w http.ResponseWriter, r *http.Request) {
 		s.renderFragment(w, r, http.StatusOK, "tag-options", []store.Tag(nil), false)
 		return
 	}
-	tags, err := s.store.SuggestTags(r.Context(), prefix, suggestLimit)
+	tags, err := s.us(r.Context()).SuggestTags(r.Context(), prefix, suggestLimit)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("suggest tags: %w", err))
 		return
@@ -456,7 +456,7 @@ func (s *server) handleMarkAllRead(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, badRequest(badWatermark))
 		return
 	}
-	n, err := s.store.MarkScopeReadUpTo(ctx, m.scope, upTo, s.now())
+	n, err := s.us(ctx).MarkScopeReadUpTo(ctx, m.scope, upTo, s.now())
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("mark scope read: %w", err))
 		return

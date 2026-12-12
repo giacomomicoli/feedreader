@@ -63,7 +63,8 @@ type modeCall struct {
 
 // SetMode switches the feed's URL in the real store as the scheduler does
 // (see sched.Scheduler.SetMode), unless setModeErr is set.
-func (f *fakeSched) SetMode(ctx context.Context, id int64, m resolve.Mode) (store.Feed, error) {
+func (f *fakeSched) SetMode(ctx context.Context, uid, id int64, m resolve.Mode) (store.Feed, error) {
+	us := f.st.ForUser(uid)
 	f.mu.Lock()
 	f.modes = append(f.modes, modeCall{id, m})
 	err := f.setModeErr
@@ -74,7 +75,7 @@ func (f *fakeSched) SetMode(ctx context.Context, id int64, m resolve.Mode) (stor
 	if _, ok := resolve.ParseMode(string(m)); !ok {
 		return store.Feed{}, fmt.Errorf("fake set mode: %w", store.ErrInvalid)
 	}
-	fd, err := f.st.GetFeed(ctx, id)
+	fd, err := us.GetFeed(ctx, id)
 	if err != nil {
 		return store.Feed{}, err
 	}
@@ -85,21 +86,21 @@ func (f *fakeSched) SetMode(ctx context.Context, id int64, m resolve.Mode) (stor
 	if cur == m {
 		return fd, nil
 	}
-	if err := f.st.ChangeFeedURL(ctx, id, fd.URL, resolve.ModeFeedURL(ch, m), time.Now(), false); err != nil {
+	if err := us.ChangeFeedURL(ctx, id, fd.URL, resolve.ModeFeedURL(ch, m), time.Now(), false); err != nil {
 		return store.Feed{}, err
 	}
-	return f.st.GetFeed(ctx, id)
+	return us.GetFeed(ctx, id)
 }
 
-func (f *fakeSched) ScheduleIngest(_ context.Context, feedIDs []int64) error {
+func (f *fakeSched) ScheduleIngest(_ context.Context, _ int64, feedIDs []int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ingested = append(f.ingested, slices.Clone(feedIDs))
 	return f.ingestErr
 }
 
-func (f *fakeSched) Reschedule(ctx context.Context, id int64) error {
-	fd, err := f.st.GetFeed(ctx, id)
+func (f *fakeSched) Reschedule(ctx context.Context, uid, id int64) error {
+	fd, err := f.st.ForUser(uid).GetFeed(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -110,21 +111,21 @@ func (f *fakeSched) Reschedule(ctx context.Context, id int64) error {
 	return f.rescheduleErr
 }
 
-func (f *fakeSched) Refresh(_ context.Context, id int64) error {
+func (f *fakeSched) Refresh(_ context.Context, _, id int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshed = append(f.refreshed, id)
 	return nil
 }
 
-func (f *fakeSched) RefreshAll(context.Context) error {
+func (f *fakeSched) RefreshAll(context.Context, int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshAll++
 	return nil
 }
 
-func (f *fakeSched) Preview(_ context.Context, feedURL string) (*sched.Preview, error) {
+func (f *fakeSched) Preview(_ context.Context, _ int64, feedURL string) (*sched.Preview, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.previewCalls = append(f.previewCalls, feedURL)
@@ -138,7 +139,7 @@ func (f *fakeSched) Preview(_ context.Context, feedURL string) (*sched.Preview, 
 	return p, nil
 }
 
-func (f *fakeSched) Subscribe(ctx context.Context, sub sched.Subscription) (store.Feed, error) {
+func (f *fakeSched) Subscribe(ctx context.Context, uid int64, sub sched.Subscription) (store.Feed, error) {
 	f.mu.Lock()
 	f.subs = append(f.subs, sub)
 	err := f.subscribeErr
@@ -157,7 +158,7 @@ func (f *fakeSched) Subscribe(ctx context.Context, sub sched.Subscription) (stor
 		kind, title = p.Kind, p.Title
 	}
 	now := time.Now()
-	return f.st.CreateFeed(ctx, store.NewFeed{
+	return f.st.ForUser(uid).CreateFeed(ctx, store.NewFeed{
 		Kind: kind, URL: sub.FeedURL, Title: sub.Title, OriginalTitle: title,
 		FolderID: sub.FolderID, FetchedAt: now.Add(-time.Minute), NextFetchAt: now.Add(time.Hour),
 	}, entries, config.InitialUnread)
@@ -184,10 +185,17 @@ func (f *fakeResolver) Resolve(_ context.Context, raw string) (*resolve.Result, 
 	return nil, resolve.ErrNoFeed
 }
 
+// user1Store is the system store plus user 1's view of it, for seeding
+// and checking user 1's data in tests.
+type user1Store struct {
+	*store.SQLite
+	store.UserStore
+}
+
 // testEnv is a server backed by a real SQLite store in a temp dir.
 type testEnv struct {
 	t     *testing.T
-	st    *store.SQLite
+	st    user1Store
 	sched *fakeSched
 	res   *fakeResolver
 	srv   *server
@@ -196,11 +204,12 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "web.db"))
+	db, err := store.OpenSQLite(filepath.Join(t.TempDir(), "web.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = db.Close() })
+	st := user1Store{SQLite: db, UserStore: db.ForUser(1)}
 	cfg := config.Default()
 	fs := &fakeSched{st: st, previews: map[string]*sched.Preview{}, previewErr: map[string]error{},
 		entries: map[string][]store.NewEntry{}, Scheduler: sched.New(st, nil, cfg, nil)}

@@ -113,12 +113,12 @@ func (s *server) handleFeedMode(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, errPickMode)
 		return
 	}
-	_, err = s.sched.SetMode(r.Context(), f.ID, m)
+	_, err = s.sched.SetMode(r.Context(), userID(r.Context()), f.ID, m)
 	switch {
 	case errors.Is(err, store.ErrConflict):
 		msg := fmt.Sprintf("You already follow this channel's “%s” as another source.", modeLabel(m))
 		if id, _, ok := resolve.FeedMode(f.URL); ok {
-			if other, gerr := s.store.GetFeedByURL(r.Context(), resolve.ModeFeedURL(id, m)); gerr == nil {
+			if other, gerr := s.us(r.Context()).GetFeedByURL(r.Context(), resolve.ModeFeedURL(id, m)); gerr == nil {
 				msg = fmt.Sprintf("You already follow this channel's “%s” as “%s”.", modeLabel(m), other.Title)
 			}
 		}

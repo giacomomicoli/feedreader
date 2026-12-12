@@ -16,10 +16,10 @@ import (
 const channelFeed = "https://www.youtube.com/feeds/videos.xml?channel_id=UCsynthetic000000000000"
 
 // setClock makes s.now return at.
-func setClock(s *SQLite, at time.Time) { s.now = func() time.Time { return at } }
+func setClock(s *testDB, at time.Time) { s.now = func() time.Time { return at } }
 
 // transcriptsOn turns the global transcript setting on.
-func transcriptsOn(t *testing.T, s *SQLite) {
+func transcriptsOn(t *testing.T, s *testDB) {
 	t.Helper()
 	mustNoErr(t, s.SetTranscriptsSetting(t.Context(), true, s.now()))
 }
@@ -27,7 +27,7 @@ func transcriptsOn(t *testing.T, s *SQLite) {
 // pollNew records a poll of feedID that delivers entries, queueing the
 // transcripts of those that are new when queue is set (with the global
 // transcript setting turned on), and returns how many were inserted.
-func pollNew(t *testing.T, s *SQLite, feedID int64, queue bool, entries ...NewEntry) int {
+func pollNew(t *testing.T, s *testDB, feedID int64, queue bool, entries ...NewEntry) int {
 	t.Helper()
 	if queue {
 		transcriptsOn(t, s)
@@ -42,7 +42,7 @@ func pollNew(t *testing.T, s *SQLite, feedID int64, queue bool, entries ...NewEn
 
 // queued returns the ids of the entries whose transcript is pending, in the
 // order NextTranscript hands them out.
-func queued(t *testing.T, s *SQLite) []int64 {
+func queued(t *testing.T, s *testDB) []int64 {
 	t.Helper()
 	var ids []int64
 	rows, err := s.db.QueryContext(t.Context(),
@@ -59,7 +59,7 @@ func queued(t *testing.T, s *SQLite) []int64 {
 }
 
 // next calls NextTranscript and fails the test unless a job is queued.
-func next(t *testing.T, s *SQLite) TranscriptJob {
+func next(t *testing.T, s *testDB) TranscriptJob {
 	t.Helper()
 	job, ok, err := s.NextTranscript(t.Context())
 	if err != nil || !ok {
@@ -76,7 +76,7 @@ type transcriptRow struct {
 	queuedAt, dueAt, updatedAt int64
 }
 
-func rowOf(t *testing.T, s *SQLite, entryID int64) transcriptRow {
+func rowOf(t *testing.T, s *testDB, entryID int64) transcriptRow {
 	t.Helper()
 	var r transcriptRow
 	var lang, text *string
@@ -191,7 +191,7 @@ func TestNextTranscript_DueFirst(t *testing.T) {
 		t.Fatalf("queue order = %v, want %v (queued first, then lowest id)", got, want)
 	}
 	job := next(t, s)
-	want := TranscriptJob{EntryID: c, URL: "https://example.com/c", QueuedAt: t0.Add(time.Hour), DueAt: t0.Add(time.Hour)}
+	want := TranscriptJob{EntryID: c, UserID: 1, URL: "https://example.com/c", QueuedAt: t0.Add(time.Hour), DueAt: t0.Add(time.Hour)}
 	if job != want {
 		t.Fatalf("NextTranscript = %+v, want %+v", job, want)
 	}
@@ -298,11 +298,12 @@ func TestRecordTranscript_Outcomes(t *testing.T) {
 // keeps its own time.
 func TestRecordTranscript_BlockedPausesTheQueue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "feedreader.db")
-	open := func() *SQLite {
-		s, err := OpenSQLite(path)
+	open := func() *testDB {
+		db, err := OpenSQLite(path)
 		if err != nil {
 			t.Fatalf("OpenSQLite: %v", err)
 		}
+		s := asUser1(db)
 		setClock(s, t0)
 		return s
 	}
@@ -476,11 +477,12 @@ func TestEntryView_HasTranscript(t *testing.T) {
 // reached without a request leaves it as it is.
 func TestRecordTranscript_RefusalStreak(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "feedreader.db")
-	open := func() *SQLite {
-		s, err := OpenSQLite(path)
+	open := func() *testDB {
+		db, err := OpenSQLite(path)
 		if err != nil {
 			t.Fatalf("OpenSQLite: %v", err)
 		}
+		s := asUser1(db)
 		setClock(s, t0)
 		return s
 	}

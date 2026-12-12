@@ -18,19 +18,19 @@ import (
 
 // countingStore counts the schedule queries, to detect busy loops.
 type countingStore struct {
-	store.Store
+	testStore
 	dueCalls  atomic.Int64
 	nextCalls atomic.Int64
 }
 
 func (c *countingStore) DueFeeds(ctx context.Context, now time.Time) ([]store.Feed, error) {
 	c.dueCalls.Add(1)
-	return c.Store.DueFeeds(ctx, now)
+	return c.testStore.DueFeeds(ctx, now)
 }
 
 func (c *countingStore) NextFetchAfter(ctx context.Context, t time.Time) (time.Time, bool, error) {
 	c.nextCalls.Add(1)
-	return c.Store.NextFetchAfter(ctx, t)
+	return c.testStore.NextFetchAfter(ctx, t)
 }
 
 // gatedFetcher answers 304 once the gate is opened (or fails when ctx ends).
@@ -48,13 +48,13 @@ func gatedFetcher() (*fakeFetcher, func()) {
 }
 
 func TestRun_ZeroFeedsMakesNoHTTPRequestAndDoesNotBusyLoop(t *testing.T) {
-	st := &countingStore{Store: openStore(t)}
+	st := &countingStore{testStore: openStore(t)}
 	body := atomDoc("First", itemsNewestFirst("e", 2, time.Now())...)
 	fetcher := staticFetcher(ok(feedURL, body), nil)
 	s := newTestScheduler(t, st, fetcher, config.DefaultFetchWorkers)
 	startRun(t, s)
 
-	mustNoErr(t, s.RefreshAll(t.Context())) // a wake-up with nothing to fetch
+	mustNoErr(t, s.RefreshAll(t.Context(), 1)) // a wake-up with nothing to fetch
 	time.Sleep(300 * time.Millisecond)
 	if n := fetcher.CallCount(); n != 0 {
 		t.Fatalf("fetches with zero feeds = %d, want 0", n)
@@ -65,7 +65,7 @@ func TestRun_ZeroFeedsMakesNoHTTPRequestAndDoesNotBusyLoop(t *testing.T) {
 
 	// Adding the first feed makes exactly its initial fetch; the next poll
 	// is an interval away.
-	_, err := s.Subscribe(t.Context(), Subscription{FeedURL: feedURL})
+	_, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: feedURL})
 	mustNoErr(t, err)
 	time.Sleep(200 * time.Millisecond)
 	if n := fetcher.CallCount(); n != 1 {
@@ -106,7 +106,7 @@ func TestRun_AtMostFetchWorkersConcurrentFetches(t *testing.T) {
 	s := newTestScheduler(t, st, fetcher, workers)
 	startRun(t, s)
 
-	mustNoErr(t, s.RefreshAll(t.Context()))
+	mustNoErr(t, s.RefreshAll(t.Context(), 1))
 	waitFor(t, "the pool to fill", func() bool { return fetcher.Active() == workers })
 	time.Sleep(100 * time.Millisecond)
 	if n := fetcher.CallCount(); n != workers {
@@ -131,7 +131,7 @@ func TestRun_AtMostOneInFlightFetchPerFeedEvenWhenRefreshIsSpammed(t *testing.T)
 	s := newTestScheduler(t, st, fetcher, config.DefaultFetchWorkers)
 	startRun(t, s)
 
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	waitFor(t, "the fetch to start", func() bool { return fetcher.Active() == 1 })
 	// Stored times have one-second precision: a refresh within the second of
 	// the one that started the fetch is indistinguishable from it.
@@ -139,7 +139,7 @@ func TestRun_AtMostOneInFlightFetchPerFeedEvenWhenRefreshIsSpammed(t *testing.T)
 	var wg sync.WaitGroup
 	for range 50 {
 		wg.Go(func() {
-			if err := s.Refresh(context.Background(), f.ID); err != nil {
+			if err := s.Refresh(context.Background(), 1, f.ID); err != nil {
 				t.Errorf("Refresh: %v", err)
 			}
 		})
@@ -287,7 +287,7 @@ func TestRun_SecondConcurrentRunIsRejected(t *testing.T) {
 
 func TestRefresh_UnknownFeedIsNotFound(t *testing.T) {
 	s := newTestScheduler(t, openStore(t), staticFetcher(nil, nil), config.DefaultFetchWorkers)
-	if err := s.Refresh(t.Context(), 42); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Refresh(t.Context(), 1, 42); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("err = %v, want store.ErrNotFound", err)
 	}
 	if len(s.wake) != 0 {
@@ -302,7 +302,7 @@ func TestRefresh_SchedulesTheFeedNow(t *testing.T) {
 	clock := newClock(t0)
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), clock)
 
-	mustNoErr(t, s.Refresh(t.Context(), a.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, a.ID))
 	if got := getFeed(t, st, a.ID).NextFetchAt; !got.Equal(t0) {
 		t.Errorf("refreshed feed next fetch = %s, want now", got)
 	}
@@ -312,7 +312,7 @@ func TestRefresh_SchedulesTheFeedNow(t *testing.T) {
 	if len(s.wake) != 1 {
 		t.Error("Refresh did not wake the dispatcher")
 	}
-	mustNoErr(t, s.RefreshAll(t.Context()))
+	mustNoErr(t, s.RefreshAll(t.Context(), 1))
 	if got := getFeed(t, st, b.ID).NextFetchAt; !got.Equal(t0) {
 		t.Errorf("RefreshAll: next fetch = %s, want now", got)
 	}
@@ -320,7 +320,7 @@ func TestRefresh_SchedulesTheFeedNow(t *testing.T) {
 
 // flakyWrites fails the first RecordFetchError, as during a transient lock.
 type flakyWrites struct {
-	store.Store
+	testStore
 	failed atomic.Bool
 }
 
@@ -328,7 +328,7 @@ func (f *flakyWrites) RecordFetchError(ctx context.Context, id int64, msg string
 	if f.failed.CompareAndSwap(false, true) {
 		return errDiskFull
 	}
-	return f.Store.RecordFetchError(ctx, id, msg, fetchedAt, next)
+	return f.testStore.RecordFetchError(ctx, id, msg, fetchedAt, next)
 }
 
 func TestRun_RefreshLiftsTheHoldOfAFeedWhoseOutcomeWasNotStored(t *testing.T) {
@@ -338,7 +338,7 @@ func TestRun_RefreshLiftsTheHoldOfAFeedWhoseOutcomeWasNotStored(t *testing.T) {
 			st := openStore(t)
 			f := addFeed(t, st, feedURL, time.Now().Add(-time.Minute))
 			fetcher := staticFetcher(nil, &fetch.StatusError{URL: feedURL, StatusCode: 500})
-			s := newTestScheduler(t, &flakyWrites{Store: st}, fetcher, config.DefaultFetchWorkers)
+			s := newTestScheduler(t, &flakyWrites{testStore: st}, fetcher, config.DefaultFetchWorkers)
 			startRun(t, s)
 
 			waitFor(t, "the first fetch", func() bool { return fetcher.CallCount() == 1 })
@@ -347,9 +347,9 @@ func TestRun_RefreshLiftsTheHoldOfAFeedWhoseOutcomeWasNotStored(t *testing.T) {
 				t.Fatalf("fetches = %d before the refresh, want 1", fetcher.CallCount())
 			}
 			if all {
-				mustNoErr(t, s.RefreshAll(t.Context()))
+				mustNoErr(t, s.RefreshAll(t.Context(), 1))
 			} else {
-				mustNoErr(t, s.Refresh(t.Context(), f.ID))
+				mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 			}
 			waitFor(t, "the refreshed fetch", func() bool { return fetcher.CallCount() == 2 })
 			// The refreshed fetch is manual: its failure is stored, not counted.

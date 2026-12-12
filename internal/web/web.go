@@ -22,28 +22,28 @@ import (
 
 // Scheduler is the subset of *sched.Scheduler the UI needs.
 type Scheduler interface {
-	Refresh(ctx context.Context, feedID int64) error
-	RefreshAll(ctx context.Context) error
-	Preview(ctx context.Context, feedURL string) (*sched.Preview, error)
-	Subscribe(ctx context.Context, sub sched.Subscription) (store.Feed, error)
+	Refresh(ctx context.Context, userID, feedID int64) error
+	RefreshAll(ctx context.Context, userID int64) error
+	Preview(ctx context.Context, userID int64, feedURL string) (*sched.Preview, error)
+	Subscribe(ctx context.Context, userID int64, sub sched.Subscription) (store.Feed, error)
 	// ScheduleIngest moves the next fetch of each feed earlier to its next
 	// digest ingestion time when that comes first; never later, and never
 	// for a feed in failure backoff.
-	ScheduleIngest(ctx context.Context, feedIDs []int64) error
+	ScheduleIngest(ctx context.Context, userID int64, feedIDs []int64) error
 	// TranscriptSwitchesOf returns the switches a feed's transcripts
-	// depend on (feedID 0: the server's and the global one).
-	TranscriptSwitchesOf(ctx context.Context, feedID int64) (sched.TranscriptSwitches, error)
-	// SetTranscripts turns the global transcript switch on or off
+	// depend on (feedID 0: the server's and the user's own).
+	TranscriptSwitchesOf(ctx context.Context, userID, feedID int64) (sched.TranscriptSwitches, error)
+	// SetTranscripts turns the user's transcript switch on or off
 	// (sched.ErrTranscriptsOff: on while FR_TRANSCRIPTS=false).
-	SetTranscripts(ctx context.Context, on bool) error
+	SetTranscripts(ctx context.Context, userID int64, on bool) error
 	// SetFeedTranscripts turns a source's transcript switch on or off.
-	SetFeedTranscripts(ctx context.Context, feedID int64, on bool) error
+	SetFeedTranscripts(ctx context.Context, userID, feedID int64, on bool) error
 	// RequestTranscript queues an entry's transcript at the user's request
 	// (sched.ErrNotAVideo, sched.ErrTranscriptsOff, store.ErrConflict).
-	RequestTranscript(ctx context.Context, entryID int64) error
+	RequestTranscript(ctx context.Context, userID, entryID int64) error
 	// SetMode makes a YouTube channel subscription follow all its uploads,
 	// only its regular videos or only its Shorts, by switching its feed URL.
-	SetMode(ctx context.Context, feedID int64, m resolve.Mode) (store.Feed, error)
+	SetMode(ctx context.Context, userID, feedID int64, m resolve.Mode) (store.Feed, error)
 }
 
 // rescheduler is implemented by a Scheduler that can pull a feed's next poll
@@ -51,7 +51,7 @@ type Scheduler interface {
 // effect now instead of after the old schedule fires. It never moves a poll
 // later and keeps an active failure backoff.
 type rescheduler interface {
-	Reschedule(ctx context.Context, feedID int64) error
+	Reschedule(ctx context.Context, userID, feedID int64) error
 }
 
 // The production scheduler reschedules.
@@ -192,6 +192,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/", s.handleNotFound)
 
 	var h http.Handler = mux
+	h = asOwner(h)
 	h = limitBody(h)
 	h = s.crossOrigin(h)
 	h = s.checkHost(h)

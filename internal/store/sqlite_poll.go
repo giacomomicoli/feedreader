@@ -205,9 +205,9 @@ func (s *SQLite) SetNextFetch(ctx context.Context, id int64, at time.Time) error
 	return nil
 }
 
-// SetAllNextFetch schedules every feed at the same time.
-func (s *SQLite) SetAllNextFetch(ctx context.Context, at time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE feeds SET next_fetch_at = ?`, unixOrZero(at)); err != nil {
+// ScheduleAllFeeds schedules every feed of the user at the same time.
+func (s *userDB) ScheduleAllFeeds(ctx context.Context, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE feeds SET next_fetch_at = ? WHERE user_id = ?`, unixOrZero(at), s.uid); err != nil {
 		return fmt.Errorf("store: set next fetch of all feeds: %w", err)
 	}
 	return nil

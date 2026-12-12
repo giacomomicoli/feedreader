@@ -18,7 +18,7 @@ func TestCreateFeed_StoresAllFeedFields(t *testing.T) {
 	f := mustCreateFeed(t, s, nf, nil, config.InitialUnread)
 
 	want := Feed{
-		ID: f.ID, Kind: KindRSS, URL: nf.URL, SiteURL: nf.SiteURL, Title: nf.Title,
+		ID: f.ID, UserID: 1, Kind: KindRSS, URL: nf.URL, SiteURL: nf.SiteURL, Title: nf.Title,
 		OriginalTitle: nf.OriginalTitle, IconURL: nf.IconURL, FolderID: folder.ID,
 		ETag: nf.ETag, LastModified: nf.LastModified, LastFetchedAt: nf.FetchedAt,
 		NextFetchAt: nf.NextFetchAt, CreatedAt: t0,

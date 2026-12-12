@@ -138,7 +138,7 @@ func innerTubeCalls(t *testing.T, calls []fetch.Request) (browsed, players []str
 
 // addChannelFeed subscribes feed URL u of the test channel in the store,
 // due at t0, with validators and one stored video (old).
-func addChannelFeed(t *testing.T, st store.Store, u string, entries ...store.NewEntry) store.Feed {
+func addChannelFeed(t *testing.T, st testStore, u string, entries ...store.NewEntry) store.Feed {
 	t.Helper()
 	f, err := st.CreateFeed(t.Context(), store.NewFeed{
 		Kind: store.KindYouTube, URL: u, Title: "Test Channel", ETag: `"v1"`,
@@ -772,7 +772,7 @@ func TestPreview_FallbackWhenTheFeedIsDown(t *testing.T) {
 	y := newFakeYouTube(videos, shorts)
 	fetcher := newFetcher(y.respond)
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	p, err := s.Preview(t.Context(), chanFeedURL)
+	p, err := s.Preview(t.Context(), 1, chanFeedURL)
 	mustNoErr(t, err)
 	want := Preview{FeedURL: chanFeedURL, Kind: store.KindYouTube, Title: "Test Channel",
 		EntryCount: config.YouTubeFallbackMaxVideos, Fallback: true}
@@ -784,7 +784,7 @@ func TestPreview_FallbackWhenTheFeedIsDown(t *testing.T) {
 	}
 
 	n := fetcher.CallCount()
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, Title: p.Title})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, Title: p.Title})
 	mustNoErr(t, err)
 	if calls := fetcher.Calls()[n:]; len(feedRequests(calls)) != len(calls) {
 		t.Errorf("subscribe made fallback requests: %v", callURLs(fetcher)[n:])
@@ -811,7 +811,7 @@ func TestSubscribe_FallbackWithoutAPreview(t *testing.T) {
 	y := newFakeYouTube(ittest.IDs("vid", 3), ittest.IDs("sho", 3))
 	fetcher := newFetcher(y.respond)
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanShortsFeed})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanShortsFeed})
 	mustNoErr(t, err)
 	if browsed, _ := innerTubeCalls(t, fetcher.Calls()); !slices.Equal(browsed, []string{innertube.TabShorts.Params}) {
 		t.Errorf("browsed %v", browsed)
@@ -829,14 +829,14 @@ func TestSubscribe_FallbackWithoutAPreview(t *testing.T) {
 func TestPreview_PendingWhenTheFallbackCannotRun(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
-		setup         func(*Scheduler, *fakeYouTube, store.Store)
+		setup         func(*Scheduler, *fakeYouTube, testStore)
 		wantInnerTube int
 	}{
-		{"off", func(s *Scheduler, _ *fakeYouTube, _ store.Store) { s.cfg.YouTubeFallback = false }, 0},
-		{"paused", func(_ *Scheduler, _ *fakeYouTube, st store.Store) {
+		{"off", func(s *Scheduler, _ *fakeYouTube, _ testStore) { s.cfg.YouTubeFallback = false }, 0},
+		{"paused", func(_ *Scheduler, _ *fakeYouTube, st testStore) {
 			mustNoErr(t, st.RecordInnerTubeRefusal(t.Context(), t0.Add(time.Minute)))
 		}, 0},
-		{"failing", func(_ *Scheduler, y *fakeYouTube, _ store.Store) {
+		{"failing", func(_ *Scheduler, y *fakeYouTube, _ testStore) {
 			y.browse = func(string) (*fetch.Result, error) { return nil, statusErr(innertube.BrowseURL, 500) }
 		}, 1}, // the first failure ends it
 	} {
@@ -846,7 +846,7 @@ func TestPreview_PendingWhenTheFallbackCannotRun(t *testing.T) {
 			fetcher := newFetcher(y.respond)
 			s := newClockedScheduler(t, st, fetcher, newClock(t0))
 			tt.setup(s, y, st)
-			p, err := s.Preview(t.Context(), chanFeedURL)
+			p, err := s.Preview(t.Context(), 1, chanFeedURL)
 			mustNoErr(t, err)
 			if !p.Pending || p.Fallback || p.EntryCount != 0 {
 				t.Errorf("preview = %+v, want pending", p)
@@ -996,12 +996,12 @@ func TestPreview_FallbackWithoutUsableVideosOffersPending(t *testing.T) {
 	}
 	fetcher := newFetcher(y.respond)
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	p, err := s.Preview(t.Context(), chanFeedURL)
+	p, err := s.Preview(t.Context(), 1, chanFeedURL)
 	mustNoErr(t, err)
 	if !p.Pending || p.Fallback || p.Title != chanTitle || p.EntryCount != 0 {
 		t.Fatalf("preview = %+v, want pending with the channel page's name", p)
 	}
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL, AllowPending: true})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL, AllowPending: true})
 	mustNoErr(t, err)
 	if !feed.InitialPending || feed.Title != chanTitle {
 		t.Errorf("feed = %+v, want a pending subscription named after the channel", feed)

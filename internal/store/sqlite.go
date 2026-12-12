@@ -34,6 +34,21 @@ type SQLite struct {
 
 var _ Store = (*SQLite)(nil)
 
+// userDB is the UserStore of one user (SQLite.ForUser). Each of its queries
+// names the user: rows of other users are neither read nor written.
+type userDB struct {
+	*SQLite
+	uid int64
+}
+
+var _ UserStore = (*userDB)(nil)
+
+// ForUser returns the store of the user's data.
+func (s *SQLite) ForUser(userID int64) UserStore { return &userDB{SQLite: s, uid: userID} }
+
+// UserID returns the user whose data this is.
+func (s *userDB) UserID() int64 { return s.uid }
+
 // busyTimeoutMS is how long a connection waits for a lock held by another
 // writer before giving up with SQLITE_BUSY.
 const busyTimeoutMS = 10000

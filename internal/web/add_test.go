@@ -417,34 +417,6 @@ func TestFailedSubscribeKeepsNewFolderThatAnotherAddReused(t *testing.T) {
 	}
 }
 
-// atomicFolderStore offers the conditional delete the rollback prefers.
-type atomicFolderStore struct {
-	store.Store
-	calls []int64
-}
-
-func (s *atomicFolderStore) DeleteFolderIfEmpty(_ context.Context, id int64) (bool, error) {
-	s.calls = append(s.calls, id)
-	return false, nil
-}
-
-func TestRollbackUsesAtomicConditionalDeleteWhenAvailable(t *testing.T) {
-	e := newTestEnv(t)
-	st := &atomicFolderStore{Store: e.st}
-	srv, err := newServer(Deps{Config: config.Default(), Store: st, Sched: e.sched, Resolver: e.res})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.srv, e.h = srv, srv.handler()
-	e.sched.subscribeErr = &fetch.StatusError{URL: blogFeedURL, StatusCode: 500}
-	wantStatus(t, e.post("/add/subscribe", url.Values{"feed_url": {blogFeedURL}, "folder": {"new"}, "new_folder": {"Temp"}}, htmx),
-		http.StatusUnprocessableEntity)
-	folders, _ := e.st.ListFolders(context.Background())
-	if len(st.calls) != 1 || len(folders) != 1 || st.calls[0] != folders[0].ID {
-		t.Errorf("DeleteFolderIfEmpty calls = %v, folders = %+v", st.calls, folders)
-	}
-}
-
 // TestFeedURLCredentialsAreRedactedInLogs: feed URLs may embed credentials,
 // a user name and password or a user name alone (a token); logs are shipped
 // and pasted into bug reports, unlike the database.

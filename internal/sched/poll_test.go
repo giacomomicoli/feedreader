@@ -21,7 +21,7 @@ const feedURL = "https://site.example/feed.xml"
 
 // pollOnce re-reads the feed (as the dispatcher would via DueFeeds) and
 // polls it at the clock's time.
-func pollOnce(t *testing.T, s *Scheduler, st store.Store, id int64) time.Time {
+func pollOnce(t *testing.T, s *Scheduler, st testStore, id int64) time.Time {
 	t.Helper()
 	return s.poll(t.Context(), getFeed(t, st, id))
 }
@@ -502,20 +502,20 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 
 	clock.Advance(time.Hour)
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*time.Hour/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), t0.Add(2*time.Hour); !got.Equal(want) {
 		t.Errorf("2h interval: next fetch %s, want last fetch + 2h = %s", got, want)
 	}
 
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(config.MinPollInterval/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(clock.Now()) {
 		t.Errorf("interval already elapsed: next fetch %s, want now %s", got, clock.Now())
 	}
 
 	before := next()
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(config.MaxBackoff/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(before) {
 		t.Errorf("longer interval moved the next fetch from %s to %s", before, got)
 	}
@@ -526,7 +526,7 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 		NextFetchAt: t0.Add(config.MaxBackoff), TTLSec: int(longHint / time.Second)})
 	mustNoErr(t, err)
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*time.Hour/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), t0.Add(longHint); !got.Equal(want) {
 		t.Errorf("with ttl %s: next fetch %s, want %s", longHint, got, want)
 	}
@@ -534,12 +534,12 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 	// A failing feed keeps its backoff.
 	backoff := clock.Now().Add(config.MaxBackoff)
 	mustNoErr(t, st.RecordFetchError(ctx, f.ID, "HTTP 500", clock.Now(), backoff))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(backoff) {
 		t.Errorf("failing feed: next fetch %s, want its backoff %s", got, backoff)
 	}
 
-	if err := s.Reschedule(ctx, f.ID+1); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Reschedule(ctx, 1, f.ID+1); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown feed: err = %v, want ErrNotFound", err)
 	}
 }
@@ -547,7 +547,7 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 // failingWrites is a store whose fetch-outcome writes fail, as on a full
 // disk.
 type failingWrites struct {
-	store.Store
+	testStore
 }
 
 var errDiskFull = errors.New("database or disk is full")
@@ -741,7 +741,7 @@ func TestPoll_FeedReplacedWhileFetchingIsLeftUntouched(t *testing.T) {
 				// subscribes to B, which SQLite gives A's freed id.
 				mustNoErr(t, st.DeleteFeed(ctx, a.ID))
 				var err error
-				b, err = s.Subscribe(ctx, Subscription{FeedURL: otherURL, Title: "My B"})
+				b, err = s.Subscribe(ctx, 1, Subscription{FeedURL: otherURL, Title: "My B"})
 				mustNoErr(t, err)
 				clock.Advance(time.Minute) // so that any write by A's poll shows
 				return tt.res, tt.err

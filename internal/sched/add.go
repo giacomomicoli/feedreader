@@ -51,7 +51,7 @@ func (s *Scheduler) fetchFeed(ctx context.Context, feedURL string) (*fetched, er
 	if err != nil {
 		return nil, err
 	}
-	return s.keep(feedURL, res, started)
+	return s.keep(ctx, feedURL, res, started)
 }
 
 // fetchFeedOrFallback is fetchFeed, falling back to YouTube's web API when
@@ -102,7 +102,7 @@ func (s *Scheduler) addFallback(ctx context.Context, feedURL string, started tim
 		fetchedAt: s.now(),
 		fallback:  true,
 	}
-	s.cache.put(fd, feedURL)
+	s.cache.put(fd, cacheKey(ctx, feedURL))
 	s.log.Info("read a new feed's videos from YouTube's web API", "url", redact(feedURL), "mode", m,
 		"entries", len(res.entries), "skipped", res.skipped, "source", fallbackSource)
 	return fd
@@ -117,8 +117,8 @@ func (f addFetcher) Fetch(ctx context.Context, r fetch.Request) (*fetch.Result, 
 
 // keep parses res, the response to an add-flow fetch of feedURL started at
 // started, and caches the result under both the requested URL and the final
-// feed URL.
-func (s *Scheduler) keep(feedURL string, res *fetch.Result, started time.Time) (*fetched, error) {
+// feed URL, for the user of ctx.
+func (s *Scheduler) keep(ctx context.Context, feedURL string, res *fetch.Result, started time.Time) (*fetched, error) {
 	if res == nil {
 		return nil, fmt.Errorf("fetch %s: %w", redact(feedURL), errNoResult)
 	}
@@ -141,7 +141,7 @@ func (s *Scheduler) keep(feedURL string, res *fetch.Result, started time.Time) (
 		started:      started,
 		fetchedAt:    fetchedAt,
 	}
-	s.cache.put(fd, feedURL, fd.feedURL)
+	s.cache.put(fd, cacheKey(ctx, feedURL), cacheKey(ctx, fd.feedURL))
 	s.log.Debug("fetched feed for preview", "url", redact(feedURL), "feed_url", redact(fd.feedURL),
 		"kind", fd.kind, "entries", len(doc.Entries))
 	return fd, nil
@@ -163,14 +163,14 @@ func (f resolveFetcher) Fetch(ctx context.Context, r fetch.Request) (*fetch.Resu
 	if err == nil && res != nil && !res.NotModified && parse.Detect(res.Body, res.ContentType) {
 		// A feed that does not parse is not cached: Preview fetches it
 		// again and reports the error.
-		_, _ = f.s.keep(r.URL, res, started)
+		_, _ = f.s.keep(ctx, r.URL, res, started)
 	}
 	if err == nil {
 		// A channel's own page on YouTube (an @handle being resolved)
 		// confirms the channel for a pending subscription, so an outage
 		// does not cost a second request of the same page.
 		if ch, ok := resolve.ChannelFromPage(r.URL, res); ok {
-			f.s.channels.put(ch, f.s.now())
+			f.s.channels.put(userOf(ctx), ch, f.s.now())
 		}
 	}
 	return res, err

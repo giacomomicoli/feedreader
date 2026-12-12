@@ -25,11 +25,17 @@ import (
 // waitTimeout bounds every wait for background work (scheduler fetches).
 const waitTimeout = 10 * time.Second
 
+// appStore is the system store plus user 1's view of it.
+type appStore struct {
+	*store.SQLite
+	store.UserStore
+}
+
 // app is the real application stack, wired as in cmd/feedreader, with the
 // scheduler running and the web handler behind an httptest server.
 type app struct {
 	t   *testing.T
-	st  *store.SQLite
+	st  appStore
 	srv *httptest.Server
 	hc  *http.Client
 }
@@ -83,7 +89,7 @@ func startApp(t *testing.T) *app {
 
 	return &app{
 		t:   t,
-		st:  st,
+		st:  appStore{SQLite: st, UserStore: st.ForUser(1)},
 		srv: srv,
 		hc: &http.Client{
 			Timeout: waitTimeout,

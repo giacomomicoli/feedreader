@@ -318,17 +318,19 @@ func boolInt(b bool) int {
 // only if f is still subscribed, passing it the feed's current row.
 // Otherwise it returns an error wrapping store.ErrNotFound, also when a
 // subscription created since f was read has been given f's id: the row is f
-// only if its created_at and URL are f's (created_at alone has one-second
-// precision). The check and the write happen under idGuard, so no feed can
+// only if its owner, created_at and URL are f's (created_at alone has
+// one-second precision). Ids are never reused since migration 0008, so this
+// is a second line of defence against writing one user's poll into another
+// user's feed. The check and the write happen under idGuard, so no feed can
 // be created in between.
 func (s *Scheduler) writeFeed(ctx context.Context, f store.Feed, record func(cur store.Feed) error) error {
 	s.idGuard.RLock()
 	defer s.idGuard.RUnlock()
-	cur, err := s.st.GetFeed(ctx, f.ID)
+	cur, err := s.st.FeedByID(ctx, f.ID)
 	if err != nil {
 		return err
 	}
-	if !cur.CreatedAt.Equal(f.CreatedAt) || cur.URL != f.URL {
+	if cur.UserID != f.UserID || !cur.CreatedAt.Equal(f.CreatedAt) || cur.URL != f.URL {
 		return fmt.Errorf("feed %d was replaced by a new subscription: %w", f.ID, store.ErrNotFound)
 	}
 	return record(cur)

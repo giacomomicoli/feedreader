@@ -109,9 +109,9 @@ func (d *dispatcher) dispatchDue(ctx context.Context, now time.Time) bool {
 // feeds refreshed since the last call. A refresh may lift a hold because it
 // has just written the feed's schedule: the store is writable again.
 func (d *dispatcher) releaseHolds(now time.Time) {
-	refreshed, all := d.s.takeUnholds()
+	refreshed := d.s.takeUnholds()
 	for id, until := range d.holds {
-		if _, ok := refreshed[id]; ok || all || !until.After(now) {
+		if _, ok := refreshed[id]; ok || !until.After(now) {
 			delete(d.holds, id)
 		}
 	}
@@ -272,7 +272,7 @@ func (s *Scheduler) stagger(ctx context.Context) error {
 // step, VM restore); trusted as it is, the feed would not be polled again
 // until the clock caught up.
 func (s *Scheduler) rescheduleFuture(ctx context.Context, now time.Time) error {
-	feeds, err := s.st.ListFeeds(ctx)
+	feeds, err := s.st.AllFeeds(ctx)
 	if err != nil {
 		return fmt.Errorf("sched: find feeds scheduled too far ahead: %w", err)
 	}

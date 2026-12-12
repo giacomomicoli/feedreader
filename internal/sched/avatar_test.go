@@ -50,7 +50,7 @@ func wantAvatar(t *testing.T) string {
 
 // addYouTubeFeed subscribes a YouTube feed without icon directly in the
 // store, due at t0.
-func addYouTubeFeed(t *testing.T, st store.Store, u, icon string) store.Feed {
+func addYouTubeFeed(t *testing.T, st testStore, u, icon string) store.Feed {
 	t.Helper()
 	f, err := st.CreateFeed(t.Context(), store.NewFeed{
 		Kind: store.KindYouTube, URL: u, Title: "Test Channel", IconURL: icon,
@@ -76,7 +76,7 @@ func TestSubscribe_FetchesTheChannelAvatarWhenTheAddFlowHasNone(t *testing.T) {
 	fetcher := routeFetcher(map[string]*fetch.Result{chanFeedURL: chanFeed(t, chanFeedURL), chanPageURL: chanPage()})
 	s := newClockedScheduler(t, st, fetcher, clock)
 
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL})
 	mustNoErr(t, err)
 	if want := wantAvatar(t); feed.IconURL != want {
 		t.Errorf("stored icon = %q; want %q", feed.IconURL, want)
@@ -102,7 +102,7 @@ func TestSubscribe_NoChannelPageForOtherFeeds(t *testing.T) {
 			st := openStore(t)
 			fetcher := routeFetcher(map[string]*fetch.Result{tc.url: chanFeed(t, tc.url), chanPageURL: chanPage()})
 			s := newClockedScheduler(t, st, fetcher, newClock(t0))
-			feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: tc.url, IconURL: tc.icon})
+			feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: tc.url, IconURL: tc.icon})
 			mustNoErr(t, err)
 			if feed.IconURL != tc.icon || fetcher.CallCount() != 1 {
 				t.Errorf("icon %q after %d requests; want %q after the feed's only", feed.IconURL, fetcher.CallCount(), tc.icon)
@@ -117,7 +117,7 @@ func TestChannelAvatar_BestEffortAndOncePerRunOnPolls(t *testing.T) {
 	fetcher := routeFetcher(map[string]*fetch.Result{chanFeedURL: chanFeed(t, chanFeedURL)}) // page: 404
 	s := newClockedScheduler(t, st, fetcher, clock)
 
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL})
 	mustNoErr(t, err)
 	if feed.IconURL != "" || pageRequests(fetcher) != 1 {
 		t.Fatalf("icon %q after %d page requests", feed.IconURL, pageRequests(fetcher))
@@ -148,7 +148,7 @@ func TestSubscribe_ResubscribedChannelGetsItsAvatarAgain(t *testing.T) {
 	fetcher := routeFetcher(map[string]*fetch.Result{chanFeedURL: chanFeed(t, chanFeedURL), chanPageURL: chanPage()})
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
 	for i := range 2 {
-		feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL})
+		feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL})
 		mustNoErr(t, err)
 		if feed.IconURL != wantAvatar(t) {
 			t.Fatalf("subscription %d: icon %q; want the avatar", i+1, feed.IconURL)
@@ -177,7 +177,7 @@ func TestSubscribe_AvatarLookupNeverFailsTheSubscription(t *testing.T) {
 	})
 	clock := newClock(t0)
 	s := newClockedScheduler(t, st, fetcher, clock)
-	feed, err := s.Subscribe(ctx, Subscription{FeedURL: chanFeedURL})
+	feed, err := s.Subscribe(ctx, 1, Subscription{FeedURL: chanFeedURL})
 	if err != nil || feed.IconURL != "" {
 		t.Fatalf("Subscribe = icon %q, %v; want the feed stored without an icon", feed.IconURL, err)
 	}
@@ -233,17 +233,17 @@ func TestPoll_NoAvatarLookup(t *testing.T) {
 	const icon = "https://images.example/icon.png"
 	for _, tc := range []struct {
 		name string
-		add  func(t *testing.T, st store.Store) store.Feed
+		add  func(t *testing.T, st testStore) store.Feed
 		res  *fetch.Result
 		err  error
 	}{
-		{"rss feed", func(t *testing.T, st store.Store) store.Feed { return addFeed(t, st, feedURL, t0) },
+		{"rss feed", func(t *testing.T, st testStore) store.Feed { return addFeed(t, st, feedURL, t0) },
 			ok(feedURL, atomDoc("A", itemsNewestFirst("a", 1, t0)...)), nil},
-		{"playlist feed", func(t *testing.T, st store.Store) store.Feed { return addYouTubeFeed(t, st, playlistFeed, "") },
+		{"playlist feed", func(t *testing.T, st testStore) store.Feed { return addYouTubeFeed(t, st, playlistFeed, "") },
 			chanFeed(t, playlistFeed), nil},
-		{"channel feed with an icon", func(t *testing.T, st store.Store) store.Feed { return addYouTubeFeed(t, st, chanFeedURL, icon) },
+		{"channel feed with an icon", func(t *testing.T, st testStore) store.Feed { return addYouTubeFeed(t, st, chanFeedURL, icon) },
 			chanFeed(t, chanFeedURL), nil},
-		{"failed poll", func(t *testing.T, st store.Store) store.Feed { return addYouTubeFeed(t, st, chanFeedURL, "") },
+		{"failed poll", func(t *testing.T, st testStore) store.Feed { return addYouTubeFeed(t, st, chanFeedURL, "") },
 			nil, &fetch.StatusError{URL: chanFeedURL, StatusCode: 503}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,8 +308,9 @@ func TestPoll_AvatarIsNotWrittenToAReplacementFeed(t *testing.T) {
 			return ok(otherURL, atomDoc("B", itemsNewestFirst("b", 1, t0)...)), nil
 		case chanPageURL:
 			mustNoErr(t, st.DeleteFeed(ctx, a.ID))
+			allowFeedIDReuse(t, st)
 			var err error
-			b, err = s.Subscribe(ctx, Subscription{FeedURL: otherURL})
+			b, err = s.Subscribe(ctx, 1, Subscription{FeedURL: otherURL})
 			mustNoErr(t, err)
 			if b.ID != a.ID {
 				t.Fatalf("new subscription got id %d, not the freed %d", b.ID, a.ID)
@@ -380,7 +381,8 @@ func TestSubscribe_AvatarIsNotWrittenToAReplacementFeed(t *testing.T) {
 		a, err := st.GetFeedByURL(ctx, chanFeedURL)
 		mustNoErr(t, err)
 		mustNoErr(t, st.DeleteFeed(ctx, a.ID))
-		b, err = s.Subscribe(ctx, Subscription{FeedURL: playlistFeed}) // no icon, no lookup
+		allowFeedIDReuse(t, st)
+		b, err = s.Subscribe(ctx, 1, Subscription{FeedURL: playlistFeed}) // no icon, no lookup
 		mustNoErr(t, err)
 		if b.ID != a.ID {
 			t.Fatalf("new subscription got id %d, not the freed %d", b.ID, a.ID)
@@ -388,7 +390,7 @@ func TestSubscribe_AvatarIsNotWrittenToAReplacementFeed(t *testing.T) {
 		return chanPage(), nil
 	})
 	s = newClockedScheduler(t, st, fetcher, newClock(t0))
-	a, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanFeedURL})
+	a, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanFeedURL})
 	if err != nil || a.IconURL != "" {
 		t.Fatalf("Subscribe = icon %q, %v; want the subscription without its avatar", a.IconURL, err)
 	}
@@ -399,7 +401,7 @@ func TestSubscribe_AvatarIsNotWrittenToAReplacementFeed(t *testing.T) {
 
 // iconWriteFails fails the first n SetFeedIcon calls.
 type iconWriteFails struct {
-	store.Store
+	testStore
 	n int
 }
 
@@ -408,11 +410,11 @@ func (s *iconWriteFails) SetFeedIcon(ctx context.Context, id int64, iconURL stri
 		s.n--
 		return errDiskFull
 	}
-	return s.Store.SetFeedIcon(ctx, id, iconURL)
+	return s.testStore.SetFeedIcon(ctx, id, iconURL)
 }
 
 func TestPoll_AvatarThatCouldNotBeStoredIsTriedAgain(t *testing.T) {
-	st := &iconWriteFails{Store: openStore(t), n: 1}
+	st := &iconWriteFails{testStore: openStore(t), n: 1}
 	f := addYouTubeFeed(t, st, chanFeedURL, "")
 	fetcher := routeFetcher(map[string]*fetch.Result{chanFeedURL: chanFeed(t, chanFeedURL), chanPageURL: chanPage()})
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))

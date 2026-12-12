@@ -378,7 +378,7 @@ func TestDueFeeds_ReturnsFeedsDueAtOrBeforeNowOrderedByNextFetch(t *testing.T) {
 	}
 }
 
-func TestSetNextFetchAndSetAllNextFetch_RefreshAll(t *testing.T) {
+func TestSetNextFetchAndScheduleAllFeeds_RefreshAll(t *testing.T) {
 	s := openTest(t)
 	ctx := t.Context()
 	a := mustCreateFeed(t, s, newFeed("https://a.example", KindRSS), nil, 5)
@@ -391,9 +391,9 @@ func TestSetNextFetchAndSetAllNextFetch_RefreshAll(t *testing.T) {
 	if err := s.SetNextFetch(ctx, b.ID+1, t0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing feed err = %v, want ErrNotFound", err)
 	}
-	mustNoErr(t, s.SetAllNextFetch(ctx, t0.Add(-time.Second)))
+	mustNoErr(t, s.ScheduleAllFeeds(ctx, t0.Add(-time.Second)))
 	due, err := s.DueFeeds(ctx, t0)
 	if err != nil || len(due) != 2 {
-		t.Fatalf("DueFeeds after SetAllNextFetch = %d feeds, %v; want 2", len(due), err)
+		t.Fatalf("DueFeeds after ScheduleAllFeeds = %d feeds, %v; want 2", len(due), err)
 	}
 }

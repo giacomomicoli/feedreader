@@ -266,11 +266,15 @@ func TestHTMXErrorsAreRetargetedToNotice(t *testing.T) {
 // brokenStore fails the queries the home page needs, as a dead disk would.
 type brokenStore struct{ store.Store }
 
-func (brokenStore) ListEntries(context.Context, store.ListQuery) (store.Page, error) {
+func (b brokenStore) ForUser(id int64) store.UserStore { return brokenUserStore{b.Store.ForUser(id)} }
+
+type brokenUserStore struct{ store.UserStore }
+
+func (brokenUserStore) ListEntries(context.Context, store.ListQuery) (store.Page, error) {
 	return store.Page{}, errors.New("sqlite: disk I/O error at /var/lib/feedreader/feedreader.db")
 }
 
-func (brokenStore) UnreadCounts(context.Context) (store.UnreadCounts, error) {
+func (brokenUserStore) UnreadCounts(context.Context) (store.UnreadCounts, error) {
 	return store.UnreadCounts{}, errors.New("sqlite: disk I/O error")
 }
 

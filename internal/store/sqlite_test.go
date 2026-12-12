@@ -68,7 +68,7 @@ func TestOpenSQLite_PathWithSpecialCharactersAndMissingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSQLite: %v", err)
 	}
-	if _, err := s.CreateFolder(t.Context(), "x"); err != nil {
+	if _, err := s.ForUser(1).CreateFolder(t.Context(), "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -91,7 +91,7 @@ func TestOpenSQLite_ReopenKeepsDataAndSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateFolder(t.Context(), "Kept"); err != nil {
+	if _, err := s.ForUser(1).CreateFolder(t.Context(), "Kept"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
@@ -106,7 +106,7 @@ func TestOpenSQLite_ReopenKeepsDataAndSchemaVersion(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 	defer s.Close()
-	folders, err := s.ListFolders(t.Context())
+	folders, err := s.ForUser(1).ListFolders(t.Context())
 	if err != nil || len(folders) != 1 || folders[0].Name != "Kept" {
 		t.Fatalf("ListFolders = %v, %v; want [Kept]", folders, err)
 	}
@@ -395,7 +395,7 @@ func TestMigrate_FromV1MergesUnicodeCaseVariantNamesAndKeepsEverything(t *testin
 	if err := migrate(t.Context(), db, migrations.FS); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	s := &SQLite{db: db, now: func() time.Time { return t0 }}
+	s := asUser1(&SQLite{db: db, now: func() time.Time { return t0 }})
 	ctx := t.Context()
 
 	folders, err := s.ListFolders(ctx)
@@ -476,7 +476,7 @@ func TestMigrate_From0005AddsTranscripts(t *testing.T) {
 	if v := userVersion(t, db); v < 7 {
 		t.Fatalf("user_version = %d, want at least 7", v)
 	}
-	s := &SQLite{db: db, now: func() time.Time { return t0 }}
+	s := asUser1(&SQLite{db: db, now: func() time.Time { return t0 }})
 	ctx := t.Context()
 
 	var entries, entryTags, transcripts, digestRows int
@@ -580,7 +580,7 @@ func TestMigrate_From0006AddsTranscripts(t *testing.T) {
 	if v := userVersion(t, db); v < 7 {
 		t.Fatalf("user_version = %d, want at least 7", v)
 	}
-	s := &SQLite{db: db, now: func() time.Time { return t0 }}
+	s := asUser1(&SQLite{db: db, now: func() time.Time { return t0 }})
 	ctx := t.Context()
 	f, err := s.GetFeed(ctx, 1)
 	if err != nil || !f.InitialPending || f.ErrorCount != 2 || f.LastError != "HTTP 404" {

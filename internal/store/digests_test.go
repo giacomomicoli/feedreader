@@ -12,7 +12,7 @@ import (
 	"github.com/giacomomicoli/feedreader/migrations"
 )
 
-func mustDigest(t *testing.T, s *SQLite, name string) Digest {
+func mustDigest(t *testing.T, s *testDB, name string) Digest {
 	t.Helper()
 	d, err := s.CreateDigest(t.Context(), name)
 	if err != nil {
@@ -23,7 +23,7 @@ func mustDigest(t *testing.T, s *SQLite, name string) Digest {
 
 // mustSources saves src as the digest's sources, as the settings form does
 // right after it was rendered.
-func mustSources(t *testing.T, s *SQLite, id int64, src DigestSources) {
+func mustSources(t *testing.T, s *testDB, id int64, src DigestSources) {
 	t.Helper()
 	if err := s.SetDigestSources(t.Context(), id, src, offeredSources(t, s)); err != nil {
 		t.Fatalf("SetDigestSources(%d, %+v): %v", id, src, err)
@@ -32,7 +32,7 @@ func mustSources(t *testing.T, s *SQLite, id int64, src DigestSources) {
 
 // offeredSources is the fingerprint of the sources a digest settings form
 // rendered now offers.
-func offeredSources(t *testing.T, s *SQLite) string {
+func offeredSources(t *testing.T, s *testDB) string {
 	t.Helper()
 	ctx := t.Context()
 	folders, err := s.ListFolders(ctx)
@@ -646,7 +646,7 @@ func TestListEntries_DigestPagesMatchAPlainFilter(t *testing.T) {
 // plainDigestIDs returns, in grid order, the ids of the entries of digest id
 // (only the unread ones when unread is set) selected the plain way: one
 // filter over every entry of the library.
-func plainDigestIDs(t *testing.T, s *SQLite, id int64, unread bool) []int64 {
+func plainDigestIDs(t *testing.T, s *testDB, id int64, unread bool) []int64 {
 	t.Helper()
 	ids, err := queryIDs(t.Context(), s.db, `SELECT e.id FROM entries e
 		WHERE e.id IN (
@@ -853,7 +853,7 @@ func TestMigrate_FromV4AddsDigestsAndKeepsEverything(t *testing.T) {
 			t.Errorf("table %s missing after migrating", table)
 		}
 	}
-	s := &SQLite{db: db, now: func() time.Time { return t0 }}
+	s := asUser1(&SQLite{db: db, now: func() time.Time { return t0 }})
 	ctx := t.Context()
 
 	// Everything that was there is unchanged.

@@ -442,13 +442,13 @@ func cutRunes(s string, n int) string {
 	return s
 }
 
-// transcriptsOn reports whether the worker may fetch: the server's switch
-// (cfg.Transcripts) and the global setting are on.
-func (s *Scheduler) transcriptsOn(ctx context.Context) (bool, error) {
-	if !s.cfg.Transcripts {
-		return false, nil
-	}
-	return s.st.TranscriptsSetting(ctx)
+// transcriptsOn reports whether the worker may fetch at all: the server's
+// switch (cfg.Transcripts) is on. Each user's own setting and each source's
+// switch are applied by the queue itself (store.NextTranscript skips the
+// videos they hold back), so one user turning transcripts off neither stops
+// nor delays another user's.
+func (s *Scheduler) transcriptsOn(context.Context) (bool, error) {
+	return s.cfg.Transcripts, nil
 }
 
 // ErrTranscriptsOff is returned by the transcript actions that the switches
@@ -464,40 +464,41 @@ var ErrNotAVideo = errors.New("sched: the entry is not a YouTube video")
 // on.
 type TranscriptSwitches struct {
 	Server bool // cfg.Transcripts (FR_TRANSCRIPTS)
-	Global bool // the global setting
+	Global bool // the user's own setting (the sidebar's Transcripts switch)
 	Source bool // the source's own switch
 }
 
 // On reports whether all three are on.
 func (w TranscriptSwitches) On() bool { return w.Server && w.Global && w.Source }
 
-// TranscriptSwitchesOf returns the switches of feedID's transcripts (with
-// feedID 0, Source is reported on).
-func (s *Scheduler) TranscriptSwitchesOf(ctx context.Context, feedID int64) (TranscriptSwitches, error) {
+// TranscriptSwitchesOf returns the switches of the transcripts of the
+// user's feed feedID (with feedID 0, Source is reported on).
+func (s *Scheduler) TranscriptSwitchesOf(ctx context.Context, userID, feedID int64) (TranscriptSwitches, error) {
+	us := s.st.ForUser(userID)
 	w := TranscriptSwitches{Server: s.cfg.Transcripts, Source: true}
 	var err error
-	if w.Global, err = s.st.TranscriptsSetting(ctx); err != nil {
+	if w.Global, err = us.TranscriptsSetting(ctx); err != nil {
 		return w, err
 	}
 	if feedID != 0 {
-		if w.Source, err = s.st.FeedTranscripts(ctx, feedID); err != nil {
+		if w.Source, err = us.FeedTranscripts(ctx, feedID); err != nil {
 			return w, err
 		}
 	}
 	return w, nil
 }
 
-// SetTranscripts turns the global transcript setting on or off and wakes
+// SetTranscripts turns the user's transcript setting on or off and wakes
 // the worker. Turning it on is refused with ErrTranscriptsOff while the
 // server's switch is off; turning it off is always allowed. Turning it on
 // queues nothing: only videos found new from then on, and those the user
 // asks for, get a transcript; the ones queued before are fetched again,
 // their queue age counted from now.
-func (s *Scheduler) SetTranscripts(ctx context.Context, on bool) error {
+func (s *Scheduler) SetTranscripts(ctx context.Context, userID int64, on bool) error {
 	if on && !s.cfg.Transcripts {
 		return ErrTranscriptsOff
 	}
-	if err := s.st.SetTranscriptsSetting(ctx, on, s.now()); err != nil {
+	if err := s.st.ForUser(userID).SetTranscriptsSetting(ctx, on, s.now()); err != nil {
 		return err
 	}
 	s.signalTranscripts()
@@ -506,8 +507,8 @@ func (s *Scheduler) SetTranscripts(ctx context.Context, on bool) error {
 
 // SetFeedTranscripts turns a source's transcript switch on or off and wakes
 // the worker; like SetTranscripts it never queues anything.
-func (s *Scheduler) SetFeedTranscripts(ctx context.Context, feedID int64, on bool) error {
-	if err := s.st.SetFeedTranscripts(ctx, feedID, on, s.now()); err != nil {
+func (s *Scheduler) SetFeedTranscripts(ctx context.Context, userID, feedID int64, on bool) error {
+	if err := s.st.ForUser(userID).SetFeedTranscripts(ctx, feedID, on, s.now()); err != nil {
 		return err
 	}
 	s.signalTranscripts()
@@ -522,22 +523,23 @@ func (s *Scheduler) SetFeedTranscripts(ctx context.Context, feedID int64, on boo
 // queue: it waits for config.TranscriptDelay after the previous request and
 // for the end of a refusal's pause like any other, so pressing the button
 // again and again cannot make requests faster.
-func (s *Scheduler) RequestTranscript(ctx context.Context, entryID int64) error {
-	e, err := s.st.GetEntry(ctx, entryID)
+func (s *Scheduler) RequestTranscript(ctx context.Context, userID, entryID int64) error {
+	us := s.st.ForUser(userID)
+	e, err := us.GetEntry(ctx, entryID)
 	if err != nil {
 		return err
 	}
 	if _, ok := transcript.VideoID(e.URL); !ok || e.FeedKind != store.KindYouTube {
 		return ErrNotAVideo
 	}
-	w, err := s.TranscriptSwitchesOf(ctx, e.FeedID)
+	w, err := s.TranscriptSwitchesOf(ctx, userID, e.FeedID)
 	if err != nil {
 		return err
 	}
 	if !w.On() {
 		return ErrTranscriptsOff
 	}
-	if err := s.st.RequestTranscript(ctx, entryID, s.now()); err != nil {
+	if err := us.RequestTranscript(ctx, entryID, s.now()); err != nil {
 		return err
 	}
 	s.signalTranscripts()

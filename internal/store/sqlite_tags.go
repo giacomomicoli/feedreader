@@ -9,12 +9,13 @@ import (
 
 // ListTags returns all tags with Count, ordered by name (case-insensitive).
 // Tags that no longer label any entry are listed with Count 0.
-func (s *SQLite) ListTags(ctx context.Context) ([]Tag, error) {
+func (s *userDB) ListTags(ctx context.Context) ([]Tag, error) {
 	tags, err := queryTags(ctx, s.db,
 		`SELECT t.id, t.name, count(et.entry_id)
 		 FROM tags t LEFT JOIN entry_tags et ON et.tag_id = t.id
+		 WHERE t.user_id = ?
 		 GROUP BY t.id
-		 ORDER BY t.name_key, t.id`)
+		 ORDER BY t.name_key, t.id`, s.uid)
 	if err != nil {
 		return nil, fmt.Errorf("store: list tags: %w", err)
 	}
@@ -22,9 +23,9 @@ func (s *SQLite) ListTags(ctx context.Context) ([]Tag, error) {
 }
 
 // GetTag returns one tag; Count is not filled.
-func (s *SQLite) GetTag(ctx context.Context, id int64) (Tag, error) {
+func (s *userDB) GetTag(ctx context.Context, id int64) (Tag, error) {
 	t := Tag{ID: id}
-	if err := s.db.QueryRowContext(ctx, `SELECT name FROM tags WHERE id = ?`, id).Scan(&t.Name); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT name FROM tags WHERE id = ? AND user_id = ?`, id, s.uid).Scan(&t.Name); err != nil {
 		return Tag{}, fmt.Errorf("store: get tag %d: %w", id, classify(err))
 	}
 	return t, nil
@@ -33,7 +34,7 @@ func (s *SQLite) GetTag(ctx context.Context, id int64) (Tag, error) {
 // SuggestTags returns up to limit tags whose name starts with prefix
 // (case-insensitive, see foldName), ordered by name, for autocomplete. Count
 // is not filled. A non-positive limit returns no tags.
-func (s *SQLite) SuggestTags(ctx context.Context, prefix string, limit int) ([]Tag, error) {
+func (s *userDB) SuggestTags(ctx context.Context, prefix string, limit int) ([]Tag, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -41,8 +42,8 @@ func (s *SQLite) SuggestTags(ctx context.Context, prefix string, limit int) ([]T
 	// exactly when its key starts with the prefix's key. Keys hold no ASCII
 	// upper case, so LIKE's ASCII case folding cannot widen the match.
 	tags, err := queryTags(ctx, s.db,
-		`SELECT id, name, 0 FROM tags WHERE name_key LIKE ? ESCAPE '\' ORDER BY name_key, id LIMIT ?`,
-		likePrefix(foldName(strings.TrimSpace(prefix))), limit)
+		`SELECT id, name, 0 FROM tags WHERE user_id = ? AND name_key LIKE ? ESCAPE '\' ORDER BY name_key, id LIMIT ?`,
+		s.uid, likePrefix(foldName(strings.TrimSpace(prefix))), limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: suggest tags for %q: %w", prefix, err)
 	}
@@ -77,7 +78,7 @@ func queryTags(ctx context.Context, q queryer, query string, args ...any) ([]Tag
 // spelling) to the entry.
 // Idempotent. Returns ErrInvalid for an empty name and ErrNotFound if the
 // entry does not exist. Count is not filled.
-func (s *SQLite) AddEntryTag(ctx context.Context, entryID int64, name string) (Tag, error) {
+func (s *userDB) AddEntryTag(ctx context.Context, entryID int64, name string) (Tag, error) {
 	name, err := cleanName("tag", name)
 	if err != nil {
 		return Tag{}, fmt.Errorf("store: tag entry %d: %w", entryID, err)
@@ -86,16 +87,16 @@ func (s *SQLite) AddEntryTag(ctx context.Context, entryID int64, name string) (T
 	var t Tag
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		var one int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM entries WHERE id = ?`, entryID).Scan(&one); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM entries WHERE id = ? AND `+ownEntry, entryID, s.uid).Scan(&one); err != nil {
 			return fmt.Errorf("entry %d: %w", entryID, classify(err))
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tags (user_id, name, name_key) VALUES (1, ?, ?) ON CONFLICT (user_id, name_key) DO NOTHING`,
-			name, key); err != nil {
+			`INSERT INTO tags (user_id, name, name_key) VALUES (?, ?, ?) ON CONFLICT (user_id, name_key) DO NOTHING`,
+			s.uid, name, key); err != nil {
 			return fmt.Errorf("create tag: %w", err)
 		}
 		if err := tx.QueryRowContext(ctx,
-			`SELECT id, name FROM tags WHERE name_key = ?`, key).Scan(&t.ID, &t.Name); err != nil {
+			`SELECT id, name FROM tags WHERE user_id = ? AND name_key = ?`, s.uid, key).Scan(&t.ID, &t.Name); err != nil {
 			return fmt.Errorf("look up tag: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -114,9 +115,10 @@ func (s *SQLite) AddEntryTag(ctx context.Context, entryID int64, name string) (T
 // RemoveEntryTag detaches a tag from an entry; the tag itself is kept.
 // Removing a tag the entry does not carry is a no-op; ErrNotFound is returned
 // only when the entry or the tag does not exist.
-func (s *SQLite) RemoveEntryTag(ctx context.Context, entryID, tagID int64) error {
+func (s *userDB) RemoveEntryTag(ctx context.Context, entryID, tagID int64) error {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM entry_tags WHERE entry_id = ? AND tag_id = ?`, entryID, tagID)
+		`DELETE FROM entry_tags WHERE entry_id = ? AND tag_id = ? AND tag_id IN (SELECT id FROM tags WHERE user_id = ?)`,
+		entryID, tagID, s.uid)
 	if err != nil {
 		return fmt.Errorf("store: untag entry %d: %w", entryID, err)
 	}
@@ -129,8 +131,9 @@ func (s *SQLite) RemoveEntryTag(ctx context.Context, entryID, tagID int64) error
 	}
 	var entryOK, tagOK bool
 	err = s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM entries WHERE id = ?), EXISTS (SELECT 1 FROM tags WHERE id = ?)`,
-		entryID, tagID).Scan(&entryOK, &tagOK)
+		`SELECT EXISTS (SELECT 1 FROM entries WHERE id = ?1 AND feed_id IN (SELECT id FROM feeds WHERE user_id = ?3)),
+			EXISTS (SELECT 1 FROM tags WHERE id = ?2 AND user_id = ?3)`,
+		entryID, tagID, s.uid).Scan(&entryOK, &tagOK)
 	switch {
 	case err != nil:
 		return fmt.Errorf("store: untag entry %d: %w", entryID, err)
@@ -144,8 +147,8 @@ func (s *SQLite) RemoveEntryTag(ctx context.Context, entryID, tagID int64) error
 
 // DeleteTag removes the tag and its entry_tags rows (ON DELETE CASCADE);
 // entries are kept.
-func (s *SQLite) DeleteTag(ctx context.Context, id int64) error {
-	if err := execOne(ctx, s.db, "tag", id, `DELETE FROM tags WHERE id = ?`, id); err != nil {
+func (s *userDB) DeleteTag(ctx context.Context, id int64) error {
+	if err := execOne(ctx, s.db, "tag", id, `DELETE FROM tags WHERE id = ? AND user_id = ?`, id, s.uid); err != nil {
 		return fmt.Errorf("store: delete tag: %w", err)
 	}
 	return nil

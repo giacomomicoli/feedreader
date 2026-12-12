@@ -68,7 +68,7 @@ func TestMigrate_From0007GivesEverythingToAnUnclaimedUser1(t *testing.T) {
 	counts := map[string]int{}
 	for _, table := range []string{"folders", "feeds", "entries", "tags", "entry_tags", "entry_transcripts",
 		"digests", "digest_feeds", "digest_folders", "digest_tags", "transcript_pause", "sessions", "invites"} {
-		counts[table] = countRows(t, &SQLite{db: db}, table, "")
+		counts[table] = countRows(t, asUser1(&SQLite{db: db}), table, "")
 	}
 	want := map[string]int{"folders": 2, "feeds": 3, "entries": 3, "tags": 2, "entry_tags": 3, "entry_transcripts": 1,
 		"digests": 1, "digest_feeds": 1, "digest_folders": 1, "digest_tags": 1, "transcript_pause": 1, "sessions": 0, "invites": 0}
@@ -78,7 +78,7 @@ func TestMigrate_From0007GivesEverythingToAnUnclaimedUser1(t *testing.T) {
 		}
 	}
 	for _, table := range []string{"folders", "feeds", "tags", "digests"} {
-		if n := countRows(t, &SQLite{db: db}, table, "user_id <> 1"); n != 0 {
+		if n := countRows(t, asUser1(&SQLite{db: db}), table, "user_id <> 1"); n != 0 {
 			t.Errorf("%s: %d rows not owned by user 1", table, n)
 		}
 	}
@@ -114,7 +114,7 @@ func TestMigrate_From0007GivesEverythingToAnUnclaimedUser1(t *testing.T) {
 	if userSetting != "1" || serverSetting != "0" {
 		t.Errorf("user setting = %q, server setting = %q; want 1 and 0", userSetting, serverSetting)
 	}
-	if n := countRows(t, &SQLite{db: db}, "app_settings", "key = 'transcripts'"); n != 0 {
+	if n := countRows(t, asUser1(&SQLite{db: db}), "app_settings", "key = 'transcripts'"); n != 0 {
 		t.Errorf("app_settings still holds the global transcript switch")
 	}
 
@@ -156,7 +156,7 @@ func TestMigrate_EmptyDatabaseStartsWithAnUnclaimedUser1(t *testing.T) {
 		t.Errorf("user = (%d, %v, %v, admin %d); want user 1, an unclaimed administrator", id, username, hash, admin)
 	}
 	for _, table := range []string{"feeds", "folders", "tags", "digests", "sessions", "invites", "user_settings"} {
-		if n := countRows(t, &SQLite{db: db}, table, ""); n != 0 {
+		if n := countRows(t, asUser1(&SQLite{db: db}), table, ""); n != 0 {
 			t.Errorf("%s: %d rows, want none", table, n)
 		}
 	}

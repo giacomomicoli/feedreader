@@ -109,18 +109,18 @@ type Scheduler struct {
 	addSlots chan struct{}
 
 	// idGuard stops a poll from writing into a subscription created while
-	// its feed was being fetched: SQLite gives a new feed the id of a deleted
-	// one when that was the highest. Poll writes hold the read lock while
-	// they check that the row is still the feed that was fetched and write
-	// it; Subscribe, the only code that creates feeds, does so under the
-	// write lock, so no id can be reused between that check and the write.
+	// its feed was being fetched, possibly another user's. Feed ids are
+	// never reused since migration 0008, so this is a second line of
+	// defence: poll writes hold the read lock while they check that the row
+	// is still the feed that was fetched (same URL and owner) and write it;
+	// Subscribe, the only code that creates feeds, does so under the write
+	// lock, so no row can change identity between that check and the write.
 	idGuard sync.RWMutex
 
 	// unhold carries Refresh and RefreshAll requests to the dispatcher, which
 	// then lifts the matching holds (see outcome.holdUntil).
-	unholdMu  sync.Mutex
-	unhold    map[int64]struct{}
-	unholdAll bool
+	unholdMu sync.Mutex
+	unhold   map[int64]struct{}
 
 	// manual holds the feeds whose next fetch a Refresh or RefreshAll click
 	// asked for (see manual.go).
@@ -235,8 +235,8 @@ func (s *Scheduler) Run(ctx context.Context) error {
 // A feed held back because the outcome of its last poll could not be stored
 // is released: the schedule write that Refresh just made shows the store is
 // writable again.
-func (s *Scheduler) Refresh(ctx context.Context, feedID int64) error {
-	f, err := s.st.GetFeed(ctx, feedID)
+func (s *Scheduler) Refresh(ctx context.Context, userID, feedID int64) error {
+	f, err := s.st.ForUser(userID).GetFeed(ctx, feedID)
 	if err != nil {
 		return fmt.Errorf("sched: refresh feed %d: %w", feedID, err)
 	}
@@ -254,11 +254,13 @@ func (s *Scheduler) Refresh(ctx context.Context, feedID int64) error {
 	return nil
 }
 
-// RefreshAll forces an immediate fetch of every feed, as manual fetches
-// (see Refresh), releasing held feeds as Refresh does. The fetches still go
+// RefreshAll forces an immediate fetch of every feed of the user, as
+// manual fetches (see Refresh), releasing those of them that are held as
+// Refresh does. Other users' feeds are left alone. The fetches still go
 // through the worker pool, so at most cfg.FetchWorkers run at once.
-func (s *Scheduler) RefreshAll(ctx context.Context) error {
-	feeds, err := s.st.ListFeeds(ctx)
+func (s *Scheduler) RefreshAll(ctx context.Context, userID int64) error {
+	us := s.st.ForUser(userID)
+	feeds, err := us.ListFeeds(ctx)
 	if err != nil {
 		return fmt.Errorf("sched: refresh all feeds: %w", err)
 	}
@@ -266,14 +268,16 @@ func (s *Scheduler) RefreshAll(ctx context.Context) error {
 	for _, f := range feeds {
 		undo = append(undo, s.markManual(f))
 	}
-	if err := s.st.SetAllNextFetch(ctx, s.now()); err != nil {
+	if err := us.ScheduleAllFeeds(ctx, s.now()); err != nil {
 		for _, u := range undo {
 			u()
 		}
 		return fmt.Errorf("sched: refresh all feeds: %w", err)
 	}
 	s.unholdMu.Lock()
-	s.unholdAll = true
+	for _, f := range feeds {
+		s.unhold[f.ID] = struct{}{}
+	}
 	s.unholdMu.Unlock()
 	s.signal()
 	return nil
@@ -288,8 +292,8 @@ func (s *Scheduler) RefreshAll(ctx context.Context) error {
 // backoff (it may be waiting out a Retry-After, see recordFailure), and
 // leaves the interval out for a feed that has never been fetched. It returns
 // an error wrapping store.ErrNotFound when the feed does not exist.
-func (s *Scheduler) Reschedule(ctx context.Context, feedID int64) error {
-	f, err := s.st.GetFeed(ctx, feedID)
+func (s *Scheduler) Reschedule(ctx context.Context, userID, feedID int64) error {
+	f, err := s.st.ForUser(userID).GetFeed(ctx, feedID)
 	if err != nil {
 		return fmt.Errorf("sched: reschedule feed %d: %w", feedID, err)
 	}
@@ -314,17 +318,17 @@ func (s *Scheduler) Reschedule(ctx context.Context, feedID int64) error {
 	return nil
 }
 
-// takeUnholds returns and clears the feeds whose holds Refresh asked to
-// lift, and whether RefreshAll asked to lift them all.
-func (s *Scheduler) takeUnholds() (ids map[int64]struct{}, all bool) {
+// takeUnholds returns and clears the feeds whose holds Refresh or
+// RefreshAll asked to lift.
+func (s *Scheduler) takeUnholds() map[int64]struct{} {
 	s.unholdMu.Lock()
 	defer s.unholdMu.Unlock()
-	if len(s.unhold) == 0 && !s.unholdAll {
-		return nil, false
+	if len(s.unhold) == 0 {
+		return nil
 	}
-	ids, all = s.unhold, s.unholdAll
-	s.unhold, s.unholdAll = make(map[int64]struct{}), false
-	return ids, all
+	ids := s.unhold
+	s.unhold = make(map[int64]struct{})
+	return ids
 }
 
 // Preview fetches and parses feedURL once, immediately, and caches the
@@ -347,12 +351,16 @@ func (s *Scheduler) takeUnholds() (ids map[int64]struct{}, all bool) {
 // fetched once more, confirms the channel: the preview is then Pending,
 // and Subscribe with AllowPending can store the channel before its feed
 // answers (see subscribePending).
-func (s *Scheduler) Preview(ctx context.Context, feedURL string) (*Preview, error) {
+//
+// The add flow's caches are kept per user: one user's fetches are never
+// reused for another user.
+func (s *Scheduler) Preview(ctx context.Context, userID int64, feedURL string) (*Preview, error) {
+	ctx = WithUser(ctx, userID)
 	feedURL = strings.TrimSpace(feedURL)
 	if feedURL == "" {
 		return nil, fmt.Errorf("sched: preview: empty feed URL: %w", store.ErrInvalid)
 	}
-	fd := s.cache.get(feedURL, s.now()) // fetched moments ago by the resolver
+	fd := s.cache.get(cacheKey(ctx, feedURL), s.now()) // fetched moments ago by the resolver
 	if fd == nil {
 		var err error
 		if fd, err = s.fetchFeedOrFallback(ctx, feedURL); err != nil {
@@ -395,21 +403,22 @@ func (s *Scheduler) Preview(ctx context.Context, feedURL string) (*Preview, erro
 // API as in Preview (see addFallback). When that fails too, with
 // sub.AllowPending, it may still be stored as a pending subscription; see
 // subscribePending.
-func (s *Scheduler) Subscribe(ctx context.Context, sub Subscription) (store.Feed, error) {
+func (s *Scheduler) Subscribe(ctx context.Context, userID int64, sub Subscription) (store.Feed, error) {
+	ctx = WithUser(ctx, userID)
 	feedURL := strings.TrimSpace(sub.FeedURL)
 	if feedURL == "" {
 		return store.Feed{}, fmt.Errorf("sched: subscribe: empty feed URL: %w", store.ErrInvalid)
 	}
-	if err := s.ensureNotSubscribed(ctx, feedURL); err != nil {
+	if err := s.ensureNotSubscribed(ctx, userID, feedURL); err != nil {
 		return store.Feed{}, err
 	}
-	fd := s.cache.get(feedURL, s.now())
+	fd := s.cache.get(cacheKey(ctx, feedURL), s.now())
 	if fd == nil {
 		started := s.now()
 		var err error
 		if fd, err = s.fetchFeedOrFallback(ctx, feedURL); err != nil {
 			if sub.AllowPending {
-				if feed, ok, perr := s.subscribePending(ctx, sub, feedURL, started, s.now(), err); ok {
+				if feed, ok, perr := s.subscribePending(ctx, userID, sub, feedURL, started, s.now(), err); ok {
 					return feed, perr
 				}
 			}
@@ -438,7 +447,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, sub Subscription) (store.Feed
 	}
 	entries := newEntries(fd.doc.Entries, fd.fetchedAt)
 	s.idGuard.Lock()
-	feed, err := s.st.CreateFeed(ctx, nf, entries, config.InitialUnread)
+	feed, err := s.st.ForUser(userID).CreateFeed(ctx, nf, entries, config.InitialUnread)
 	if err == nil {
 		if at := s.recheckIngest(ctx, feed.ID, next); !at.IsZero() {
 			feed.NextFetchAt = at
@@ -448,7 +457,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, sub Subscription) (store.Feed
 	if err != nil {
 		return store.Feed{}, fmt.Errorf("sched: subscribe %s: %w", redact(fd.feedURL), err)
 	}
-	s.cache.drop(feedURL, fd.feedURL)
+	s.cache.drop(cacheKey(ctx, feedURL), cacheKey(ctx, fd.feedURL))
 	if feed.IconURL == "" {
 		// Best-effort, once the subscription is stored: a slow page, or a
 		// request that ends meanwhile, cannot make it fail.
@@ -463,9 +472,10 @@ func (s *Scheduler) Subscribe(ctx context.Context, sub Subscription) (store.Feed
 }
 
 // ensureNotSubscribed returns an error wrapping store.ErrConflict when
-// feedURL is already a subscription, without any network access.
-func (s *Scheduler) ensureNotSubscribed(ctx context.Context, feedURL string) error {
-	f, err := s.st.GetFeedByURL(ctx, feedURL)
+// feedURL is already one of the user's subscriptions, without any network
+// access.
+func (s *Scheduler) ensureNotSubscribed(ctx context.Context, userID int64, feedURL string) error {
+	f, err := s.st.ForUser(userID).GetFeedByURL(ctx, feedURL)
 	switch {
 	case err == nil:
 		return fmt.Errorf("sched: subscribe %s: already subscribed as feed %d: %w",

@@ -75,22 +75,22 @@ func writeHTML(w http.ResponseWriter, status int, body *bytes.Buffer) {
 func (s *server) loadSidebarData(ctx context.Context) (sidebarData, error) {
 	var d sidebarData
 	var err error
-	if d.folders, err = s.store.ListFolders(ctx); err != nil {
+	if d.folders, err = s.us(ctx).ListFolders(ctx); err != nil {
 		return d, fmt.Errorf("list folders: %w", err)
 	}
-	if d.feeds, err = s.store.ListFeeds(ctx); err != nil {
+	if d.feeds, err = s.us(ctx).ListFeeds(ctx); err != nil {
 		return d, fmt.Errorf("list feeds: %w", err)
 	}
-	if d.digests, err = s.store.ListDigests(ctx); err != nil {
+	if d.digests, err = s.us(ctx).ListDigests(ctx); err != nil {
 		return d, fmt.Errorf("list digests: %w", err)
 	}
-	if d.tags, err = s.store.ListTags(ctx); err != nil {
+	if d.tags, err = s.us(ctx).ListTags(ctx); err != nil {
 		return d, fmt.Errorf("list tags: %w", err)
 	}
-	if d.counts, err = s.store.UnreadCounts(ctx); err != nil {
+	if d.counts, err = s.us(ctx).UnreadCounts(ctx); err != nil {
 		return d, fmt.Errorf("unread counts: %w", err)
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, 0)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), 0)
 	if err != nil {
 		return d, fmt.Errorf("transcript switches: %w", err)
 	}

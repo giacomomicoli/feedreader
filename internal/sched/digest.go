@@ -102,10 +102,11 @@ func earliest(a, b time.Time) time.Time {
 // is kept, and it wakes the dispatcher when it moved one. Feeds that no
 // longer exist are skipped, and so are feeds in failure backoff, which may
 // be waiting out a Retry-After (see recordFailure).
-func (s *Scheduler) ScheduleIngest(ctx context.Context, feedIDs []int64) error {
+func (s *Scheduler) ScheduleIngest(ctx context.Context, userID int64, feedIDs []int64) error {
 	now := s.now()
+	us := s.st.ForUser(userID)
 	for _, id := range feedIDs {
-		f, err := s.st.GetFeed(ctx, id)
+		f, err := us.GetFeed(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
@@ -169,7 +170,7 @@ func (s *Scheduler) advance(ctx context.Context, f store.Feed, at time.Time) err
 // A store error is logged, not returned: the outcome is stored, and the
 // feed keeps the next fetch it was given.
 func (s *Scheduler) recheckIngest(ctx context.Context, id int64, next func(cur store.Feed) time.Time) time.Time {
-	cur, err := s.st.GetFeed(ctx, id)
+	cur, err := s.st.FeedByID(ctx, id)
 	if err != nil {
 		s.warnRecheck(ctx, id, err)
 		return time.Time{}
