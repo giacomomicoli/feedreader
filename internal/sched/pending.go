@@ -81,7 +81,7 @@ func (s *Scheduler) pendingPreview(ctx context.Context, feedURL string, err erro
 // sooner at a digest ingestion time of its folder, never sooner than a
 // Retry-After. Its title is the user's, else the channel's name from its
 // page; its icon the channel's avatar from that page, else sub.IconURL.
-func (s *Scheduler) subscribePending(ctx context.Context, sub Subscription, feedURL string,
+func (s *Scheduler) subscribePending(ctx context.Context, userID int64, sub Subscription, feedURL string,
 	started, failedAt time.Time, cause error) (feed store.Feed, ok bool, err error) {
 	id, eligible := pendingChannel(feedURL, cause)
 	if !eligible || resolve.ChannelFeedURL(id) != feedURL {
@@ -109,10 +109,10 @@ func (s *Scheduler) subscribePending(ctx context.Context, sub Subscription, feed
 		FetchedAt:      failedAt,
 		NextFetchAt:    next(store.Feed{FolderID: sub.FolderID}),
 		InitialPending: true,
-		LastError:      failureMessage(cause),
+		LastError:      lastErrorMessage(cause),
 	}
 	s.idGuard.Lock()
-	feed, err = s.st.CreateFeed(ctx, nf, nil, 0)
+	feed, err = s.st.ForUser(userID).CreateFeed(ctx, nf, nil, 0)
 	if err == nil {
 		if at := s.recheckIngest(ctx, feed.ID, next); !at.IsZero() {
 			feed.NextFetchAt = at
@@ -133,23 +133,30 @@ func (s *Scheduler) subscribePending(ctx context.Context, sub Subscription, feed
 // reusing a confirmation less than previewCacheTTL old (from an earlier
 // Preview, or from the page the resolver fetched; see resolveFetcher).
 func (s *Scheduler) confirmChannel(ctx context.Context, id string) (resolve.Channel, error) {
-	if ch, ok := s.channels.get(id, s.now()); ok {
+	if ch, ok := s.channels.get(userOf(ctx), id, s.now()); ok {
 		return ch, nil
 	}
 	ch, err := resolve.New(resolveFetcher{s}).ConfirmChannel(ctx, id)
 	if err != nil {
 		return resolve.Channel{}, err
 	}
-	s.channels.put(ch, s.now())
+	s.channels.put(userOf(ctx), ch, s.now())
 	return ch, nil
 }
 
 // channelCache keeps the channels YouTube's pages confirmed recently, so
 // that subscribing after a pending Preview needs no second page request. It
-// holds at most previewCacheMax channels, each for previewCacheTTL.
+// holds at most previewCacheMax channels, each for previewCacheTTL, per
+// user and channel: one user's confirmations are never reused for another.
 type channelCache struct {
 	mu    sync.Mutex
-	items map[string]confirmedChannel
+	items map[channelKey]confirmedChannel
+}
+
+// channelKey is a channel confirmed for one user.
+type channelKey struct {
+	user int64
+	id   string
 }
 
 type confirmedChannel struct {
@@ -158,20 +165,21 @@ type confirmedChannel struct {
 }
 
 func newChannelCache() *channelCache {
-	return &channelCache{items: make(map[string]confirmedChannel)}
+	return &channelCache{items: make(map[channelKey]confirmedChannel)}
 }
 
 // get returns the channel id confirmed less than previewCacheTTL before now.
 // A confirmation from the future (the clock went back) is not trusted.
-func (c *channelCache) get(id string, now time.Time) (resolve.Channel, bool) {
+func (c *channelCache) get(user int64, id string, now time.Time) (resolve.Channel, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	it, ok := c.items[id]
+	k := channelKey{user, id}
+	it, ok := c.items[k]
 	if !ok {
 		return resolve.Channel{}, false
 	}
 	if age := now.Sub(it.at); age < 0 || age >= previewCacheTTL {
-		delete(c.items, id)
+		delete(c.items, k)
 		return resolve.Channel{}, false
 	}
 	return it.ch, true
@@ -179,7 +187,7 @@ func (c *channelCache) get(id string, now time.Time) (resolve.Channel, bool) {
 
 // put stores ch, confirmed at now, dropping expired confirmations and then
 // the oldest ones beyond previewCacheMax.
-func (c *channelCache) put(ch resolve.Channel, now time.Time) {
+func (c *channelCache) put(user int64, ch resolve.Channel, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for id, it := range c.items {
@@ -187,12 +195,13 @@ func (c *channelCache) put(ch resolve.Channel, now time.Time) {
 			delete(c.items, id)
 		}
 	}
-	c.items[ch.ID] = confirmedChannel{ch: ch, at: now}
+	c.items[channelKey{user, ch.ID}] = confirmedChannel{ch: ch, at: now}
 	for len(c.items) > previewCacheMax {
-		oldest := ""
-		for id, it := range c.items {
-			if oldest == "" || it.at.Before(c.items[oldest].at) {
-				oldest = id
+		var oldest channelKey
+		first := true
+		for k, it := range c.items {
+			if first || it.at.Before(c.items[oldest].at) {
+				oldest, first = k, false
 			}
 		}
 		delete(c.items, oldest)

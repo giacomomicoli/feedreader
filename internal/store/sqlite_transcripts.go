@@ -16,16 +16,22 @@ import (
 // and stops at the first row; CROSS JOIN keeps entry_transcripts the outer
 // loop. The job is due at its due_at, or when the pause after a refusal
 // ends if that is later: the pause delays every job alike, so it does not
-// change their order. It comes with the streak of refusals in a row. The
-// rows of a feed whose transcript switch is off are skipped: they stay
-// queued, frozen, until it is turned back on.
-const nextTranscriptSQL = `SELECT t.entry_id, e.url, t.attempts, t.rechecked, t.queued_at,
+// change their order. It comes with the streak of refusals in a row and
+// the feed's owner. The rows of a feed whose transcript switch is off, or
+// whose owner's transcript setting is off, are skipped: they stay queued,
+// frozen, until it is turned back on, and never hold up other users' rows.
+const nextTranscriptSQL = `SELECT t.entry_id, f.user_id, e.url, t.attempts, t.rechecked, t.queued_at,
 		max(t.due_at, coalesce((SELECT paused_until FROM transcript_pause WHERE id = 1), 0)),
 		coalesce((SELECT refusals FROM transcript_pause WHERE id = 1), 0)
 	FROM entry_transcripts t CROSS JOIN entries e ON e.id = t.entry_id CROSS JOIN feeds f ON f.id = e.feed_id
-	WHERE t.status = 'pending' AND f.transcripts_enabled = 1
+	WHERE t.status = 'pending' AND f.transcripts_enabled = 1 AND ` + ownerTranscriptsOnSQL + `
 	ORDER BY t.due_at, t.attempts, t.entry_id
 	LIMIT 1`
+
+// ownerTranscriptsOnSQL is true when the transcript setting of the owner of
+// the feed "f" is on.
+const ownerTranscriptsOnSQL = `EXISTS (SELECT 1 FROM user_settings us
+	WHERE us.user_id = f.user_id AND us.key = '` + settingTranscripts + `' AND us.value = '1')`
 
 // pauseTranscriptsSQL stores the end of the pause after a refusal, and
 // adds the refusal to the streak.
@@ -35,11 +41,10 @@ const pauseTranscriptsSQL = `INSERT INTO transcript_pause (id, paused_until, ref
 // endRefusalsSQL ends the streak of refusals: a request was not refused.
 const endRefusalsSQL = `UPDATE transcript_pause SET refusals = 0 WHERE id = 1 AND refusals <> 0`
 
-// transcriptSwitchesSQL reads, for one feed, whether the global transcript
+// transcriptSwitchesSQL reads, for one feed, whether its owner's transcript
 // setting and the feed's own switch are both on.
-const transcriptSwitchesSQL = `SELECT
-	EXISTS (SELECT 1 FROM app_settings WHERE key = '` + settingTranscripts + `' AND value = '1')
-	AND EXISTS (SELECT 1 FROM feeds WHERE id = ? AND transcripts_enabled = 1)`
+const transcriptSwitchesSQL = `SELECT EXISTS (SELECT 1 FROM feeds f
+	WHERE f.id = ? AND f.transcripts_enabled = 1 AND ` + ownerTranscriptsOnSQL + `)`
 
 // queueTranscripts queues the transcripts of the entries ids of feedID as of
 // at, the time of the poll that found them, due at once: when the global
@@ -82,7 +87,7 @@ func (s *SQLite) NextTranscript(ctx context.Context) (TranscriptJob, bool, error
 		url         sql.NullString
 		queued, due int64
 	)
-	err := s.db.QueryRowContext(ctx, nextTranscriptSQL).Scan(&job.EntryID, &url, &job.Attempts, &job.Rechecked,
+	err := s.db.QueryRowContext(ctx, nextTranscriptSQL).Scan(&job.EntryID, &job.UserID, &url, &job.Attempts, &job.Rechecked,
 		&queued, &due, &job.Refusals)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -201,14 +206,14 @@ func (s *SQLite) RecordTranscript(ctx context.Context, entryID int64, r Transcri
 
 // GetTranscript returns the entry's transcript, or ErrNotFound unless one
 // was fetched.
-func (s *SQLite) GetTranscript(ctx context.Context, entryID int64) (Transcript, error) {
+func (s *userDB) GetTranscript(ctx context.Context, entryID int64) (Transcript, error) {
 	var (
 		t    Transcript
 		lang sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT lang, is_generated, text FROM entry_transcripts WHERE entry_id = ? AND status = 'ok'`,
-		entryID).Scan(&lang, &t.Generated, &t.Text)
+		`SELECT lang, is_generated, text FROM entry_transcripts WHERE entry_id = ? AND status = 'ok' AND `+ownTranscript,
+		entryID, s.uid).Scan(&lang, &t.Generated, &t.Text)
 	if err != nil {
 		return Transcript{}, fmt.Errorf("store: transcript of entry %d: %w", entryID, classify(err))
 	}
@@ -218,7 +223,7 @@ func (s *SQLite) GetTranscript(ctx context.Context, entryID int64) (Transcript, 
 
 // TranscriptStateOf returns the stored state of the entry's transcript, with
 // the end of the stored pause; StatusNone when it was never queued.
-func (s *SQLite) TranscriptStateOf(ctx context.Context, entryID int64) (TranscriptState, error) {
+func (s *userDB) TranscriptStateOf(ctx context.Context, entryID int64) (TranscriptState, error) {
 	var (
 		st                   TranscriptState
 		status, reason, lang sql.NullString
@@ -228,7 +233,7 @@ func (s *SQLite) TranscriptStateOf(ctx context.Context, entryID int64) (Transcri
 	)
 	err := s.db.QueryRowContext(ctx, `SELECT t.status, t.reason, t.lang, t.is_generated, t.attempts, t.rechecked,
 			t.queued_at, t.due_at, (SELECT paused_until FROM transcript_pause WHERE id = 1)
-		FROM (SELECT 1) LEFT JOIN entry_transcripts t ON t.entry_id = ?`, entryID).Scan(
+		FROM (SELECT 1) LEFT JOIN entry_transcripts t ON t.entry_id = ? AND `+ownTranscript, entryID, s.uid).Scan(
 		&status, &reason, &lang, &generated, &attempts, &rechecked, &queued, &due, &paused)
 	if err != nil {
 		return TranscriptState{}, fmt.Errorf("store: transcript state of entry %d: %w", entryID, classify(err))
@@ -250,7 +255,7 @@ func (s *SQLite) TranscriptStateOf(ctx context.Context, entryID int64) (Transcri
 // A fetched transcript ('ok') is left alone: the upsert then changes no row,
 // and neither does an entry that does not exist.
 const requestTranscriptSQL = `INSERT INTO entry_transcripts (entry_id, status, queued_at, due_at, updated_at)
-	SELECT id, 'pending', ?1, ?1, ?1 FROM entries WHERE id = ?2
+	SELECT id, 'pending', ?1, ?1, ?1 FROM entries WHERE id = ?2 AND feed_id IN (SELECT id FROM feeds WHERE user_id = ?3)
 	ON CONFLICT (entry_id) DO UPDATE SET
 		attempts  = CASE WHEN status = 'pending' THEN attempts ELSE 0 END,
 		rechecked = CASE WHEN status = 'pending' THEN rechecked ELSE 0 END,
@@ -260,9 +265,18 @@ const requestTranscriptSQL = `INSERT INTO entry_transcripts (entry_id, status, q
 
 // RequestTranscript queues the entry's transcript as of at, due at once; see
 // Store.RequestTranscript.
-func (s *SQLite) RequestTranscript(ctx context.Context, entryID int64, at time.Time) error {
+func (s *userDB) RequestTranscript(ctx context.Context, entryID int64, at time.Time, maxQueued int) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, requestTranscriptSQL, at.Unix(), entryID)
+		var queued int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM entry_transcripts t JOIN entries e ON e.id = t.entry_id
+			WHERE t.status = 'pending' AND t.entry_id <> ? AND e.feed_id IN (SELECT id FROM feeds WHERE user_id = ?)`,
+			entryID, s.uid).Scan(&queued); err != nil {
+			return err
+		}
+		if queued >= maxQueued {
+			return ErrLimit
+		}
+		res, err := tx.ExecContext(ctx, requestTranscriptSQL, at.Unix(), entryID, s.uid)
 		if err != nil {
 			return classify(err)
 		}
@@ -270,7 +284,7 @@ func (s *SQLite) RequestTranscript(ctx context.Context, entryID int64, at time.T
 			return err
 		}
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM entries WHERE id = ?)`, entryID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM entries WHERE id = ? AND `+ownEntry+`)`, entryID, s.uid).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -284,17 +298,17 @@ func (s *SQLite) RequestTranscript(ctx context.Context, entryID int64, at time.T
 	return nil
 }
 
-// settingTranscripts is the app_settings key of the global transcript
+// settingTranscripts is the user_settings key of a user's transcript
 // switch: '1' = on; any other value, or none, = off.
 const settingTranscripts = "transcripts"
 
-// transcriptsOnSQL reads the global transcript switch.
-const transcriptsOnSQL = `SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = '` + settingTranscripts + `' AND value = '1')`
+// transcriptsOnSQL reads the transcript switch of the user bound to it.
+const transcriptsOnSQL = `SELECT EXISTS (SELECT 1 FROM user_settings WHERE user_id = ? AND key = '` + settingTranscripts + `' AND value = '1')`
 
-// TranscriptsSetting returns the global transcript switch (off unless set).
-func (s *SQLite) TranscriptsSetting(ctx context.Context) (bool, error) {
+// TranscriptsSetting returns the user's transcript switch (off unless set).
+func (s *userDB) TranscriptsSetting(ctx context.Context) (bool, error) {
 	var on bool
-	if err := s.db.QueryRowContext(ctx, transcriptsOnSQL).Scan(&on); err != nil {
+	if err := s.db.QueryRowContext(ctx, transcriptsOnSQL, s.uid).Scan(&on); err != nil {
 		return false, fmt.Errorf("store: transcripts setting: %w", err)
 	}
 	return on, nil
@@ -305,20 +319,20 @@ func (s *SQLite) TranscriptsSetting(ctx context.Context) (bool, error) {
 // attempts and rechecked are kept. Callers may narrow the rows with an AND.
 const thawSQL = `UPDATE entry_transcripts SET queued_at = ?1, updated_at = ?1 WHERE status = 'pending'`
 
-// SetTranscriptsSetting stores the global transcript switch, thawing every
-// pending transcript when it turns on from off.
-func (s *SQLite) SetTranscriptsSetting(ctx context.Context, on bool, at time.Time) error {
+// SetTranscriptsSetting stores the user's transcript switch, thawing every
+// pending transcript of the user's entries when it turns on from off.
+func (s *userDB) SetTranscriptsSetting(ctx context.Context, on bool, at time.Time) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var was bool
-		if err := tx.QueryRowContext(ctx, transcriptsOnSQL).Scan(&was); err != nil {
+		if err := tx.QueryRowContext(ctx, transcriptsOnSQL, s.uid).Scan(&was); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO app_settings (key, value) VALUES (?, ?)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, settingTranscripts, strconv.Itoa(boolInt(on))); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?)
+			ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value`, s.uid, settingTranscripts, strconv.Itoa(boolInt(on))); err != nil {
 			return err
 		}
 		if on && !was {
-			if _, err := tx.ExecContext(ctx, thawSQL, at.Unix()); err != nil {
+			if _, err := tx.ExecContext(ctx, thawSQL+` AND `+ownTranscriptsOf2, at.Unix(), s.uid); err != nil {
 				return err
 			}
 		}
@@ -329,6 +343,13 @@ func (s *SQLite) SetTranscriptsSetting(ctx context.Context, on bool, at time.Tim
 	}
 	return nil
 }
+
+// ownTranscript narrows a query of entry_transcripts to the rows of the
+// user's entries; its argument is the user id.
+const ownTranscript = `entry_id IN (SELECT id FROM entries WHERE feed_id IN (SELECT id FROM feeds WHERE user_id = ?))`
+
+// ownTranscriptsOf2 is ownTranscript for a statement whose user id is ?2.
+const ownTranscriptsOf2 = `entry_id IN (SELECT id FROM entries WHERE feed_id IN (SELECT id FROM feeds WHERE user_id = ?2))`
 
 // settingServerTranscripts is the app_settings key of the server's
 // transcript switch (FR_TRANSCRIPTS) as the last start recorded it: '0' =
@@ -375,9 +396,9 @@ func (s *SQLite) RecordServerTranscripts(ctx context.Context, on bool, at time.T
 }
 
 // FeedTranscripts returns the feed's transcript switch, or ErrNotFound.
-func (s *SQLite) FeedTranscripts(ctx context.Context, feedID int64) (bool, error) {
+func (s *userDB) FeedTranscripts(ctx context.Context, feedID int64) (bool, error) {
 	var on bool
-	err := s.db.QueryRowContext(ctx, `SELECT transcripts_enabled FROM feeds WHERE id = ?`, feedID).Scan(&on)
+	err := s.db.QueryRowContext(ctx, `SELECT transcripts_enabled FROM feeds WHERE id = ? AND user_id = ?`, feedID, s.uid).Scan(&on)
 	if err != nil {
 		return false, fmt.Errorf("store: transcripts of feed %d: %w", feedID, classify(err))
 	}
@@ -386,13 +407,13 @@ func (s *SQLite) FeedTranscripts(ctx context.Context, feedID int64) (bool, error
 
 // SetFeedTranscripts stores the feed's transcript switch, thawing the feed's
 // pending transcripts when it turns on from off.
-func (s *SQLite) SetFeedTranscripts(ctx context.Context, feedID int64, on bool, at time.Time) error {
+func (s *userDB) SetFeedTranscripts(ctx context.Context, feedID int64, on bool, at time.Time) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var was bool
-		if err := tx.QueryRowContext(ctx, `SELECT transcripts_enabled FROM feeds WHERE id = ?`, feedID).Scan(&was); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT transcripts_enabled FROM feeds WHERE id = ? AND user_id = ?`, feedID, s.uid).Scan(&was); err != nil {
 			return fmt.Errorf("feed %d: %w", feedID, classify(err))
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE feeds SET transcripts_enabled = ? WHERE id = ?`, boolInt(on), feedID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE feeds SET transcripts_enabled = ? WHERE id = ? AND user_id = ?`, boolInt(on), feedID, s.uid); err != nil {
 			return err
 		}
 		if on && !was {

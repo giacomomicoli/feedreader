@@ -58,7 +58,7 @@ func (s *server) feedForPath(r *http.Request) (store.Feed, error) {
 	if err != nil {
 		return store.Feed{}, err
 	}
-	f, err := s.store.GetFeed(r.Context(), id)
+	f, err := s.us(r.Context()).GetFeed(r.Context(), id)
 	if err != nil {
 		return store.Feed{}, fmt.Errorf("get feed %d: %w", id, err)
 	}
@@ -73,7 +73,7 @@ func (s *server) handleFeedSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	folders, err := s.store.ListFolders(r.Context())
+	folders, err := s.us(r.Context()).ListFolders(r.Context())
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("list folders: %w", err))
 		return
@@ -116,7 +116,7 @@ func (s *server) handleFeedSettings(w http.ResponseWriter, r *http.Request) {
 		v.NextFetchRel = relTime(f.NextFetchAt, now)
 	}
 	if f.Kind == store.KindYouTube {
-		sw, err := s.sched.TranscriptSwitchesOf(r.Context(), f.ID)
+		sw, err := s.sched.TranscriptSwitchesOf(r.Context(), userID(r.Context()), f.ID)
 		if err != nil {
 			s.fail(w, r, fmt.Errorf("transcript switches of feed %d: %w", f.ID, err))
 			return
@@ -147,7 +147,7 @@ func (s *server) handleFeedRename(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, fmt.Sprintf("Titles can be at most %d characters.", maxNameLen))
 		return
 	}
-	if err := s.store.RenameFeed(r.Context(), f.ID, title); err != nil {
+	if err := s.us(r.Context()).RenameFeed(r.Context(), f.ID, title); err != nil {
 		s.fail(w, r, fmt.Errorf("rename feed %d: %w", f.ID, err))
 		return
 	}
@@ -170,7 +170,7 @@ func (s *server) handleFeedMove(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, badRequest("Invalid folder."))
 			return
 		}
-		if _, err := s.store.GetFolder(r.Context(), folderID); err != nil {
+		if _, err := s.us(r.Context()).GetFolder(r.Context(), folderID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				s.formError(w, r, "That folder no longer exists. Pick another one.")
 				return
@@ -179,14 +179,14 @@ func (s *server) handleFeedMove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.MoveFeed(r.Context(), f.ID, folderID); err != nil {
+	if err := s.us(r.Context()).MoveFeed(r.Context(), f.ID, folderID); err != nil {
 		s.fail(w, r, fmt.Errorf("move feed %d: %w", f.ID, err))
 		return
 	}
 	// A digest with an ingestion time may name the new folder. The move is
 	// stored either way, so a failure here is not fatal: the next poll
 	// schedules the digest time.
-	if err := s.sched.ScheduleIngest(r.Context(), []int64{f.ID}); err != nil {
+	if err := s.sched.ScheduleIngest(r.Context(), userID(r.Context()), []int64{f.ID}); err != nil {
 		s.log.Warn("could not schedule digest ingestion after moving a feed", "feed", f.ID, "err", err)
 	}
 	// The feed's page sends itself as back; the settings page sends none.
@@ -208,7 +208,7 @@ func (s *server) handleFeedInterval(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, err.Error())
 		return
 	}
-	if err := s.store.SetFeedInterval(r.Context(), f.ID, int(d/time.Second)); err != nil {
+	if err := s.us(r.Context()).SetFeedInterval(r.Context(), f.ID, int(d/time.Second)); err != nil {
 		s.fail(w, r, fmt.Errorf("set interval of feed %d: %w", f.ID, err))
 		return
 	}
@@ -217,7 +217,7 @@ func (s *server) handleFeedInterval(w http.ResponseWriter, r *http.Request) {
 	// interval is stored either way, so a failure here is not fatal: the
 	// next poll uses it.
 	if rs, ok := s.sched.(rescheduler); ok {
-		if err := rs.Reschedule(r.Context(), f.ID); err != nil {
+		if err := rs.Reschedule(r.Context(), userID(r.Context()), f.ID); err != nil {
 			s.log.Warn("could not reschedule feed after interval change", "feed", f.ID, "err", err)
 		}
 	}
@@ -257,7 +257,7 @@ func (s *server) handleUnsubscribeConfirm(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, err)
 		return
 	}
-	st, err := s.store.FeedEntryStats(r.Context(), f.ID)
+	st, err := s.us(r.Context()).FeedEntryStats(r.Context(), f.ID)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("feed entry stats %d: %w", f.ID, err))
 		return
@@ -272,7 +272,7 @@ func (s *server) handleUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.store.DeleteFeed(r.Context(), f.ID); err != nil {
+	if err := s.us(r.Context()).DeleteFeed(r.Context(), f.ID); err != nil {
 		s.fail(w, r, fmt.Errorf("delete feed %d: %w", f.ID, err))
 		return
 	}
@@ -325,9 +325,13 @@ func (s *server) handleFolderCreate(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, msg)
 		return
 	}
-	f, err := s.store.CreateFolder(r.Context(), name)
+	f, err := s.us(r.Context()).CreateFolder(r.Context(), name)
 	if errors.Is(err, store.ErrConflict) {
 		s.formError(w, r, "A folder with that name already exists.")
+		return
+	}
+	if errors.Is(err, store.ErrLimit) {
+		s.formError(w, r, fmt.Sprintf("An account can have at most %d folders.", config.MaxFoldersPerUser))
 		return
 	}
 	if err != nil {
@@ -343,7 +347,7 @@ func (s *server) folderForPath(r *http.Request) (store.Folder, error) {
 	if err != nil {
 		return store.Folder{}, err
 	}
-	f, err := s.store.GetFolder(r.Context(), id)
+	f, err := s.us(r.Context()).GetFolder(r.Context(), id)
 	if err != nil {
 		return store.Folder{}, fmt.Errorf("get folder %d: %w", id, err)
 	}
@@ -365,7 +369,7 @@ func (s *server) handleFolderRename(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, msg)
 		return
 	}
-	err = s.store.RenameFolder(r.Context(), f.ID, name)
+	err = s.us(r.Context()).RenameFolder(r.Context(), f.ID, name)
 	if errors.Is(err, store.ErrConflict) {
 		s.formError(w, r, "A folder with that name already exists.")
 		return
@@ -384,7 +388,7 @@ func (s *server) handleFolderDeleteConfirm(w http.ResponseWriter, r *http.Reques
 		s.fail(w, r, err)
 		return
 	}
-	feeds, err := s.store.ListFeeds(r.Context())
+	feeds, err := s.us(r.Context()).ListFeeds(r.Context())
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("list feeds: %w", err))
 		return
@@ -403,7 +407,7 @@ func (s *server) handleFolderDeleteConfirm(w http.ResponseWriter, r *http.Reques
 	default:
 		line = fmt.Sprintf("Its %d feeds stay subscribed and move to the list of feeds without a folder.", n)
 	}
-	digests, err := s.store.DigestsNamingFolder(r.Context(), f.ID)
+	digests, err := s.us(r.Context()).DigestsNamingFolder(r.Context(), f.ID)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("digests of folder %d: %w", f.ID, err))
 		return
@@ -442,7 +446,7 @@ func (s *server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.store.DeleteFolder(r.Context(), f.ID); err != nil {
+	if err := s.us(r.Context()).DeleteFolder(r.Context(), f.ID); err != nil {
 		s.fail(w, r, fmt.Errorf("delete folder %d: %w", f.ID, err))
 		return
 	}
@@ -457,7 +461,7 @@ func (s *server) tagForPath(r *http.Request) (store.Tag, error) {
 	if err != nil {
 		return store.Tag{}, err
 	}
-	t, err := s.store.GetTag(r.Context(), id)
+	t, err := s.us(r.Context()).GetTag(r.Context(), id)
 	if err != nil {
 		return store.Tag{}, fmt.Errorf("get tag %d: %w", id, err)
 	}
@@ -471,7 +475,7 @@ func (s *server) handleTagDeleteConfirm(w http.ResponseWriter, r *http.Request) 
 		s.fail(w, r, err)
 		return
 	}
-	tags, err := s.store.ListTags(r.Context())
+	tags, err := s.us(r.Context()).ListTags(r.Context())
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("list tags: %w", err))
 		return
@@ -481,7 +485,7 @@ func (s *server) handleTagDeleteConfirm(w http.ResponseWriter, r *http.Request) 
 			t.Count = x.Count
 		}
 	}
-	digests, err := s.store.DigestsNamingTag(r.Context(), t.ID)
+	digests, err := s.us(r.Context()).DigestsNamingTag(r.Context(), t.ID)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("digests of tag %d: %w", t.ID, err))
 		return
@@ -505,7 +509,7 @@ func (s *server) handleTagDelete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.store.DeleteTag(r.Context(), t.ID); err != nil {
+	if err := s.us(r.Context()).DeleteTag(r.Context(), t.ID); err != nil {
 		s.fail(w, r, fmt.Errorf("delete tag %d: %w", t.ID, err))
 		return
 	}

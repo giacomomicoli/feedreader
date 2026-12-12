@@ -16,69 +16,48 @@ import (
 	"github.com/giacomomicoli/feedreader/internal/transcript"
 )
 
-// settingReads wraps a transcriptStore to count the worker's reads of the
-// global setting: the first thing it does each time round its loop.
-type settingReads struct {
-	*transcriptStore
-	n atomic.Int64
-}
-
-func (s *settingReads) TranscriptsSetting(ctx context.Context) (bool, error) {
-	s.n.Add(1)
-	return s.transcriptStore.TranscriptsSetting(ctx)
-}
-
-// withSettingReads makes e's scheduler count its setting reads.
-func withSettingReads(e *transcriptEnv) *settingReads {
-	sr := &settingReads{transcriptStore: e.st}
-	e.s.st = sr
-	return sr
-}
-
-// TestRunTranscripts_GlobalSettingOffMakesNoRequest: with the global setting
-// off the worker does not even read the queue; turning it on (through the
-// scheduler) wakes it, and the video queued before is fetched.
-func TestRunTranscripts_GlobalSettingOffMakesNoRequest(t *testing.T) {
+// TestRunTranscripts_UserSettingOffMakesNoRequest: with its owner's setting
+// off a queued video is skipped by the queue read itself, so the worker
+// makes no request; turning it on (through the scheduler) wakes the worker,
+// and the video queued before is fetched.
+func TestRunTranscripts_UserSettingOffMakesNoRequest(t *testing.T) {
 	e := newTranscriptEnv(t, 0)
 	e.queue(t, "frozenvideo")
-	mustNoErr(t, e.s.SetTranscripts(t.Context(), false))
-	sr := withSettingReads(e)
+	mustNoErr(t, e.s.SetTranscripts(t.Context(), 1, false))
 	drainTranscriptWake(e.s)
 	tr := e.transcriber(func(_ context.Context, id string) (transcript.Transcript, error) { return transcriptOf(id), nil })
 	e.run(t, tr)
-	waitFor(t, "the worker to read the setting", func() bool { return sr.n.Load() >= 1 })
-	time.Sleep(50 * time.Millisecond) // give a wrong worker time to go on
-	if n := len(tr.Calls()); n != 0 || e.st.Idle() != 0 || sr.n.Load() != 1 {
-		t.Fatalf("with the setting off: %d requests, %d queue reads, %d setting reads; want 0, 0, 1",
-			n, e.st.Idle(), sr.n.Load())
-	}
-	mustNoErr(t, e.s.SetTranscripts(t.Context(), true))
 	e.waitIdle(t, 1)
+	time.Sleep(50 * time.Millisecond) // give a wrong worker time to go on
+	if n := len(tr.Calls()); n != 0 {
+		t.Fatalf("with the setting off: %d requests; want 0", n)
+	}
+	mustNoErr(t, e.s.SetTranscripts(t.Context(), 1, true))
+	e.waitIdle(t, 2)
 	if got := tr.Calls(); !slices.Equal(got, []string{"frozenvideo"}) {
 		t.Errorf("requests after turning on = %q, want the frozen video", got)
 	}
 }
 
 // TestRunTranscripts_ServerSwitchOffMakesNoRequest: with FR_TRANSCRIPTS off
-// the worker never reads the setting nor the queue, and the global setting
-// cannot be turned on; it can be turned off.
+// the worker never reads the queue, and the setting cannot be turned on; it
+// can be turned off.
 func TestRunTranscripts_ServerSwitchOffMakesNoRequest(t *testing.T) {
 	e := newTranscriptEnv(t, 0)
 	e.queue(t, "neverasked1")
 	e.s.cfg.Transcripts = false
-	sr := withSettingReads(e)
 	tr := e.transcriber(func(_ context.Context, id string) (transcript.Transcript, error) { return transcriptOf(id), nil })
 	e.run(t, tr)
-	if err := e.s.SetTranscripts(t.Context(), true); !errors.Is(err, ErrTranscriptsOff) {
+	if err := e.s.SetTranscripts(t.Context(), 1, true); !errors.Is(err, ErrTranscriptsOff) {
 		t.Errorf("SetTranscripts(true) with the server's switch off: err = %v, want ErrTranscriptsOff", err)
 	}
-	mustNoErr(t, e.s.SetTranscripts(t.Context(), false))
+	mustNoErr(t, e.s.SetTranscripts(t.Context(), 1, false))
 	e.s.signalTranscripts()
 	time.Sleep(50 * time.Millisecond)
-	if n := len(tr.Calls()); n != 0 || e.st.Idle() != 0 || sr.n.Load() != 0 {
-		t.Errorf("with the server's switch off: %d requests, %d queue reads, %d setting reads; want none", n, e.st.Idle(), sr.n.Load())
+	if n := len(tr.Calls()); n != 0 || e.st.Idle() != 0 {
+		t.Errorf("with the server's switch off: %d requests, %d queue reads; want none", n, e.st.Idle())
 	}
-	if err := e.s.RequestTranscript(t.Context(), feedEntries(t, e.st, e.feed.ID)["yt:video:neverasked1"].ID); !errors.Is(err, ErrTranscriptsOff) {
+	if err := e.s.RequestTranscript(t.Context(), 1, feedEntries(t, e.st, e.feed.ID)["yt:video:neverasked1"].ID); !errors.Is(err, ErrTranscriptsOff) {
 		t.Errorf("RequestTranscript with the server's switch off: err = %v, want ErrTranscriptsOff", err)
 	}
 }
@@ -95,7 +74,7 @@ func TestRunTranscripts_SourceSwitchedOffIsSkipped(t *testing.T) {
 			Title: "B", PublishedAt: t0}}}); err != nil {
 		t.Fatal(err)
 	}
-	mustNoErr(t, e.s.SetFeedTranscripts(t.Context(), e.feed.ID, false))
+	mustNoErr(t, e.s.SetFeedTranscripts(t.Context(), 1, e.feed.ID, false))
 	drainTranscriptWake(e.s)
 	tr := e.transcriber(func(_ context.Context, id string) (transcript.Transcript, error) { return transcriptOf(id), nil })
 	e.run(t, tr)
@@ -103,12 +82,12 @@ func TestRunTranscripts_SourceSwitchedOffIsSkipped(t *testing.T) {
 	if got := tr.Calls(); !slices.Equal(got, []string{"sourceBvid1"}) {
 		t.Fatalf("requests with source A off = %q, want only B's video", got)
 	}
-	mustNoErr(t, e.s.SetFeedTranscripts(t.Context(), e.feed.ID, true))
+	mustNoErr(t, e.s.SetFeedTranscripts(t.Context(), 1, e.feed.ID, true))
 	waitFor(t, "source A's video", func() bool { return len(tr.Calls()) == 2 })
 	if got := tr.Calls(); !slices.Equal(got, []string{"sourceBvid1", "sourceAvid1"}) {
 		t.Errorf("requests after switching A back on = %q, want B's then A's", got)
 	}
-	if err := e.s.SetFeedTranscripts(t.Context(), other.ID+100, true); !errors.Is(err, store.ErrNotFound) {
+	if err := e.s.SetFeedTranscripts(t.Context(), 1, other.ID+100, true); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SetFeedTranscripts(unknown) err = %v, want ErrNotFound", err)
 	}
 }
@@ -144,25 +123,25 @@ func TestRequestTranscript_Rules(t *testing.T) {
 		{"a fetched transcript", ids[1], store.ErrConflict},
 		{"an unknown entry", ids[1] + 100, store.ErrNotFound},
 	} {
-		if err := e.s.RequestTranscript(ctx, tc.id); !errors.Is(err, tc.want) {
+		if err := e.s.RequestTranscript(ctx, 1, tc.id); !errors.Is(err, tc.want) {
 			t.Errorf("RequestTranscript(%s) err = %v, want %v", tc.name, err, tc.want)
 		}
 	}
 	for _, off := range []func() error{
-		func() error { return e.s.SetTranscripts(ctx, false) },
-		func() error { return e.s.SetFeedTranscripts(ctx, e.feed.ID, false) },
+		func() error { return e.s.SetTranscripts(ctx, 1, false) },
+		func() error { return e.s.SetFeedTranscripts(ctx, 1, e.feed.ID, false) },
 	} {
-		mustNoErr(t, e.s.SetTranscripts(ctx, true))
-		mustNoErr(t, e.s.SetFeedTranscripts(ctx, e.feed.ID, true))
+		mustNoErr(t, e.s.SetTranscripts(ctx, 1, true))
+		mustNoErr(t, e.s.SetFeedTranscripts(ctx, 1, e.feed.ID, true))
 		mustNoErr(t, off())
-		if err := e.s.RequestTranscript(ctx, ids[0]); !errors.Is(err, ErrTranscriptsOff) {
+		if err := e.s.RequestTranscript(ctx, 1, ids[0]); !errors.Is(err, ErrTranscriptsOff) {
 			t.Errorf("RequestTranscript with a switch off: err = %v, want ErrTranscriptsOff", err)
 		}
 	}
-	mustNoErr(t, e.s.SetTranscripts(ctx, true))
-	mustNoErr(t, e.s.SetFeedTranscripts(ctx, e.feed.ID, true))
+	mustNoErr(t, e.s.SetTranscripts(ctx, 1, true))
+	mustNoErr(t, e.s.SetFeedTranscripts(ctx, 1, e.feed.ID, true))
 	drainTranscriptWake(e.s)
-	mustNoErr(t, e.s.RequestTranscript(ctx, ids[0]))
+	mustNoErr(t, e.s.RequestTranscript(ctx, 1, ids[0]))
 	if len(e.s.transcriptWake) != 1 {
 		t.Error("RequestTranscript did not wake the worker")
 	}
@@ -191,7 +170,7 @@ func TestRequestTranscript_CannotHurryTheWorker(t *testing.T) {
 	e.run(t, tr)
 	waitFor(t, "the pause after the refusal", e.sleep.Holding)
 	for range 5 {
-		mustNoErr(t, e.s.RequestTranscript(ctx, ids[0]))
+		mustNoErr(t, e.s.RequestTranscript(ctx, 1, ids[0]))
 	}
 	e.sleep.release()
 	e.waitIdle(t, 1)

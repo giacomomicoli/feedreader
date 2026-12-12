@@ -74,7 +74,7 @@ func (s *server) presetFolder(r *http.Request, v *addView) error {
 	if err != nil {
 		return nil
 	}
-	f, err := s.store.GetFolder(r.Context(), id)
+	f, err := s.us(r.Context()).GetFolder(r.Context(), id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return nil
@@ -199,6 +199,9 @@ func (s *server) handleAddResolve(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
+		return
+	}
 	input := strings.TrimSpace(r.PostForm.Get("url"))
 	v := addView{Step: stepURL, URL: input}
 	if err := s.presetFolder(r, &v); err != nil {
@@ -210,7 +213,7 @@ func (s *server) handleAddResolve(w http.ResponseWriter, r *http.Request) {
 		s.renderAdd(w, r, http.StatusUnprocessableEntity, v)
 		return
 	}
-	res, err := s.resolver.Resolve(r.Context(), input)
+	res, err := s.resolver.Resolve(sched.WithUser(r.Context(), userID(r.Context())), input)
 	if err == nil && (res == nil || len(res.Candidates) == 0) {
 		err = resolve.ErrNoFeed
 	}
@@ -241,6 +244,9 @@ func (s *server) handleAddResolve(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleAddPreview(w http.ResponseWriter, r *http.Request) {
 	if err := parseForm(r); err != nil {
 		s.fail(w, r, err)
+		return
+	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
 		return
 	}
 	input := strings.TrimSpace(r.PostForm.Get("url"))
@@ -292,7 +298,7 @@ func (s *server) previewStep(w http.ResponseWriter, r *http.Request, feedURL, ic
 	if s.renderIfSubscribed(w, r, feedURL, v) {
 		return
 	}
-	p, err := s.sched.Preview(ctx, feedURL)
+	p, err := s.sched.Preview(ctx, userID(ctx), feedURL)
 	if err == nil && p == nil {
 		err = parse.ErrNotAFeed
 	}
@@ -312,7 +318,7 @@ func (s *server) previewStep(w http.ResponseWriter, r *http.Request, feedURL, ic
 	if finalURL != feedURL && s.renderIfSubscribed(w, r, finalURL, v) {
 		return
 	}
-	folders, err := s.store.ListFolders(ctx)
+	folders, err := s.us(ctx).ListFolders(ctx)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("list folders: %w", err))
 		return
@@ -329,7 +335,7 @@ func (s *server) previewStep(w http.ResponseWriter, r *http.Request, feedURL, ic
 // renderIfSubscribed answers 409 with a link to the existing feed when
 // feedURL is already subscribed. It reports whether it wrote a response.
 func (s *server) renderIfSubscribed(w http.ResponseWriter, r *http.Request, feedURL string, v addView) bool {
-	f, err := s.store.GetFeedByURL(r.Context(), feedURL)
+	f, err := s.us(r.Context()).GetFeedByURL(r.Context(), feedURL)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return false
@@ -360,6 +366,9 @@ func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	if s.limited(w, r, s.addChecks, "sources checked") {
+		return
+	}
 	ctx := r.Context()
 	f := r.PostForm
 	feedURL := normalizeFeedURL(f.Get("feed_url"))
@@ -380,7 +389,7 @@ func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 		NewSelected: f.Get("folder") == folderNew,
 		NewFolder:   cleanName(f.Get("new_folder")),
 	}
-	folders, err := s.store.ListFolders(ctx)
+	folders, err := s.us(ctx).ListFolders(ctx)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("list folders: %w", err))
 		return
@@ -418,13 +427,18 @@ func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	feed, err := s.sched.Subscribe(ctx, sched.Subscription{FeedURL: target, Title: v.Title, FolderID: folderID,
+	feed, err := s.sched.Subscribe(ctx, userID(ctx), sched.Subscription{FeedURL: target, Title: v.Title, FolderID: folderID,
 		IconURL: v.Preview.IconURL, AllowPending: pending})
 	if err != nil {
 		if created {
 			s.rollbackFolder(context.WithoutCancel(ctx), folderID)
 		}
 		if errors.Is(err, store.ErrConflict) && s.renderIfSubscribed(w, r, target, addView{URL: target}) {
+			return
+		}
+		if errors.Is(err, store.ErrLimit) {
+			v.Error = fmt.Sprintf("An account can have at most %d sources: unsubscribe from one first.", config.MaxFeedsPerUser)
+			s.renderAdd(w, r, http.StatusUnprocessableEntity, v)
 			return
 		}
 		if msg, ok := modeFeedFailure(mode, err); ok {
@@ -444,38 +458,14 @@ func (s *server) handleAddSubscribe(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, feedHref(feed.ID, filterAll))
 }
 
-// emptyFolderDeleter is implemented by a store that can delete a folder only
-// while no feed is in it, atomically.
-type emptyFolderDeleter interface {
-	DeleteFolderIfEmpty(ctx context.Context, id int64) (deleted bool, err error)
-}
-
-// The production store takes the atomic path.
-var _ emptyFolderDeleter = (*store.SQLite)(nil)
-
 // rollbackFolder deletes the folder that "New folder…" created for a
 // subscription that then failed, unless it is no longer empty: from the
 // moment it was created another request may have reused it (a concurrent
 // add with the same new-folder name) or moved a feed into it, and deleting
-// it would silently make those feeds uncategorized.
+// it would silently make those feeds uncategorized. The check and the
+// delete are one statement.
 func (s *server) rollbackFolder(ctx context.Context, folderID int64) {
-	if d, ok := s.store.(emptyFolderDeleter); ok {
-		if _, err := d.DeleteFolderIfEmpty(ctx, folderID); err != nil {
-			s.log.Warn("could not roll back new folder", "folder", folderID, "err", err)
-		}
-		return
-	}
-	feeds, err := s.store.ListFeeds(ctx)
-	if err != nil {
-		s.log.Warn("could not roll back new folder", "folder", folderID, "err", err)
-		return
-	}
-	for _, f := range feeds {
-		if f.FolderID == folderID {
-			return // in use: keep it
-		}
-	}
-	if err := s.store.DeleteFolder(ctx, folderID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.us(ctx).DeleteFolderIfEmpty(ctx, folderID); err != nil {
 		s.log.Warn("could not roll back new folder", "folder", folderID, "err", err)
 	}
 }
@@ -498,10 +488,10 @@ func (s *server) resolveFolder(ctx context.Context, folders []store.Folder, sel,
 		if f, ok := findFolderByName(folders, newName); ok {
 			return f.ID, false, nil
 		}
-		f, err := s.store.CreateFolder(ctx, newName)
+		f, err := s.us(ctx).CreateFolder(ctx, newName)
 		if errors.Is(err, store.ErrConflict) {
 			// Created concurrently (or differs only in case): reuse it.
-			all, lerr := s.store.ListFolders(ctx)
+			all, lerr := s.us(ctx).ListFolders(ctx)
 			if lerr != nil {
 				return 0, false, fmt.Errorf("list folders: %w", lerr)
 			}
@@ -518,7 +508,7 @@ func (s *server) resolveFolder(ctx context.Context, folders []store.Folder, sel,
 	if err != nil {
 		return 0, false, badRequest("Invalid folder.")
 	}
-	if _, err := s.store.GetFolder(ctx, fid); err != nil {
+	if _, err := s.us(ctx).GetFolder(ctx, fid); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return 0, false, &httpError{status: http.StatusUnprocessableEntity, msg: "That folder no longer exists. Pick another one."}
 		}
@@ -563,6 +553,8 @@ func userFacing(err error, maxBody int64) (string, bool) {
 		return "The URL redirects too many times or in a loop.", true
 	case errors.Is(err, fetch.ErrScheme):
 		return "Only http and https URLs are supported.", true
+	case errors.Is(err, fetch.ErrPrivateAddress):
+		return "That address is on a private network, and this server does not fetch those.", true
 	case errors.Is(err, context.DeadlineExceeded):
 		return "The site took too long to respond.", true
 	case errors.As(err, &dnsErr):

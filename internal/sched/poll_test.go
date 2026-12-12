@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +23,7 @@ const feedURL = "https://site.example/feed.xml"
 
 // pollOnce re-reads the feed (as the dispatcher would via DueFeeds) and
 // polls it at the clock's time.
-func pollOnce(t *testing.T, s *Scheduler, st store.Store, id int64) time.Time {
+func pollOnce(t *testing.T, s *Scheduler, st testStore, id int64) time.Time {
 	t.Helper()
 	return s.poll(t.Context(), getFeed(t, st, id))
 }
@@ -311,13 +313,14 @@ func TestPoll_EveryKindOfFailureIsRecordedWithBackoff(t *testing.T) {
 		{"429 honours Retry-After", nil, &fetch.StatusError{URL: feedURL, StatusCode: 429, RetryAfter: longRetry}, "HTTP 429", longRetry},
 		{"503 Retry-After is capped", nil, &fetch.StatusError{URL: feedURL, StatusCode: 503, RetryAfter: 30 * config.MaxBackoff}, "HTTP 503", config.MaxBackoff},
 		{"500 short Retry-After keeps the backoff", nil, &fetch.StatusError{URL: feedURL, StatusCode: 500, RetryAfter: time.Minute}, "HTTP 500", firstBackoff},
-		{"network", nil, fmt.Errorf("fetch %s: dial tcp: connection refused", feedURL), "connection refused", firstBackoff},
-		{"timeout", nil, fmt.Errorf("fetch %s: %w", feedURL, context.DeadlineExceeded), "deadline exceeded", firstBackoff},
+		{"network", nil, fmt.Errorf("fetch %s: %w", feedURL, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}), "Could not connect", firstBackoff},
+		{"unknown failure", nil, fmt.Errorf("fetch %s: something unforeseen", feedURL), msgGeneric, firstBackoff},
+		{"timeout", nil, fmt.Errorf("fetch %s: %w", feedURL, context.DeadlineExceeded), "took too long", firstBackoff},
 		{"body over the size cap", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrTooLarge), "size limit", firstBackoff},
 		{"redirect loop", nil, fmt.Errorf("fetch %s: %w", feedURL, fetch.ErrRedirects), "redirect", firstBackoff},
-		{"malformed XML", ok(feedURL, []byte("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>x</ti")), nil, "parse", firstBackoff},
-		{"HTML instead of a feed", ok(feedURL, htmlPage), nil, parse.ErrNotAFeed.Error(), firstBackoff},
-		{"fetcher returned nothing", nil, nil, errNoResult.Error(), firstBackoff},
+		{"malformed XML", ok(feedURL, []byte("<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><title>x</ti")), nil, msgMalformed, firstBackoff},
+		{"HTML instead of a feed", ok(feedURL, htmlPage), nil, msgNotAFeed, firstBackoff},
+		{"fetcher returned nothing", nil, nil, msgNoResponse, firstBackoff},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -502,20 +505,20 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 
 	clock.Advance(time.Hour)
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*time.Hour/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), t0.Add(2*time.Hour); !got.Equal(want) {
 		t.Errorf("2h interval: next fetch %s, want last fetch + 2h = %s", got, want)
 	}
 
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(config.MinPollInterval/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(clock.Now()) {
 		t.Errorf("interval already elapsed: next fetch %s, want now %s", got, clock.Now())
 	}
 
 	before := next()
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(config.MaxBackoff/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(before) {
 		t.Errorf("longer interval moved the next fetch from %s to %s", before, got)
 	}
@@ -526,7 +529,7 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 		NextFetchAt: t0.Add(config.MaxBackoff), TTLSec: int(longHint / time.Second)})
 	mustNoErr(t, err)
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*time.Hour/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), t0.Add(longHint); !got.Equal(want) {
 		t.Errorf("with ttl %s: next fetch %s, want %s", longHint, got, want)
 	}
@@ -534,12 +537,12 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 	// A failing feed keeps its backoff.
 	backoff := clock.Now().Add(config.MaxBackoff)
 	mustNoErr(t, st.RecordFetchError(ctx, f.ID, "HTTP 500", clock.Now(), backoff))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(backoff) {
 		t.Errorf("failing feed: next fetch %s, want its backoff %s", got, backoff)
 	}
 
-	if err := s.Reschedule(ctx, f.ID+1); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Reschedule(ctx, 1, f.ID+1); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown feed: err = %v, want ErrNotFound", err)
 	}
 }
@@ -547,7 +550,7 @@ func TestReschedule_ShorterIntervalAppliesNow(t *testing.T) {
 // failingWrites is a store whose fetch-outcome writes fail, as on a full
 // disk.
 type failingWrites struct {
-	store.Store
+	testStore
 }
 
 var errDiskFull = errors.New("database or disk is full")
@@ -686,7 +689,7 @@ func TestPoll_PermanentRedirectToANonFeedKeepsTheStoredURL(t *testing.T) {
 	if got.URL != feedURL {
 		t.Errorf("feed URL = %q after a redirect to a page that is not a feed, want %q kept", got.URL, feedURL)
 	}
-	if got.ErrorCount != 1 || !strings.Contains(got.LastError, parse.ErrNotAFeed.Error()) {
+	if got.ErrorCount != 1 || got.LastError != msgNotAFeed {
 		t.Errorf("error_count %d, last_error %q; want 1 and the parse error", got.ErrorCount, got.LastError)
 	}
 	clock.Set(got.NextFetchAt)
@@ -741,7 +744,7 @@ func TestPoll_FeedReplacedWhileFetchingIsLeftUntouched(t *testing.T) {
 				// subscribes to B, which SQLite gives A's freed id.
 				mustNoErr(t, st.DeleteFeed(ctx, a.ID))
 				var err error
-				b, err = s.Subscribe(ctx, Subscription{FeedURL: otherURL, Title: "My B"})
+				b, err = s.Subscribe(ctx, 1, Subscription{FeedURL: otherURL, Title: "My B"})
 				mustNoErr(t, err)
 				clock.Advance(time.Minute) // so that any write by A's poll shows
 				return tt.res, tt.err
@@ -1023,5 +1026,50 @@ func TestPoll_UnstoredOutcomeLogsNoPolledLine(t *testing.T) {
 				t.Error("the store error was not logged")
 			}
 		})
+	}
+}
+
+// TestLastErrorMessage: what every user sees as a source's last error says
+// what went wrong in plain words, never the transport's own text (resolved
+// addresses, the resolver's address, dial details).
+func TestLastErrorMessage(t *testing.T) {
+	dial := &url.Error{Op: "Get", URL: "http://feed.example/rss", Err: &net.OpError{Op: "dial", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.IPv4(10, 1, 2, 3), Port: 80}, Err: errors.New("connection refused")}}
+	lookup := &url.Error{Op: "Get", URL: "http://feed.example/rss", Err: &net.DNSError{Err: "no such host",
+		Name: "feed.example", Server: "127.0.0.53:53", IsNotFound: true}}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fetch.StatusError{URL: feedURL, StatusCode: 404}, "HTTP 404 from " + feedURL},
+		{fmt.Errorf("fetch: %w", dial), "Could not connect to the site."},
+		{fmt.Errorf("fetch: %w", lookup), "Could not find the site's host name."},
+		{fmt.Errorf("fetch: %w", &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("refused to connect to %s: %w", net.IPv4(10, 1, 2, 3), fetch.ErrPrivateAddress)}),
+			"The address is on a private network, and this server does not fetch those."},
+		{fmt.Errorf("fetch: %w", context.DeadlineExceeded), "The site took too long to respond."},
+		{fmt.Errorf("fetch: %w", fetch.ErrTooLarge), "The feed is larger than the size limit."},
+		{fmt.Errorf("fetch: %w", fetch.ErrRedirects), "Too many redirects, or a redirect loop."},
+		{fmt.Errorf("fetch: %w", fetch.ErrScheme), "Redirected to a URL that is not http or https."},
+		{fmt.Errorf("%w: %w", errSaveEntries, errors.New("database is locked (5) at /var/lib/x.db")),
+			"The new entries could not be saved."},
+		{fmt.Errorf("moved permanently to http://x: %w", parse.ErrNotAFeed), msgNotAFeed},
+		{fmt.Errorf("%w: %w", errParseFeed, errors.New("XML syntax error on line 1")), msgMalformed},
+		{fmt.Errorf("%w: %w", errParseFeed, fmt.Errorf("%w: 10001 elements", parse.ErrFeedTooComplex)), msgTooComplex},
+		{errNoResult, msgNoResponse},
+		// Anything not mapped above gets the generic message, never its own
+		// text, whatever it carries.
+		{fmt.Errorf("fetch https://feed.example/rss: http: server gave HTTP response to HTTPS client"), msgGeneric},
+		{fmt.Errorf("fetch: dial tcp %s:443: some new failure", net.IPv4(10, 1, 2, 3)), msgGeneric},
+		{errors.New("database is locked (5) at /var/lib/x.db"), msgGeneric},
+	} {
+		got := lastErrorMessage(c.err)
+		if got != c.want {
+			t.Errorf("lastErrorMessage(%v) = %q, want %q", c.err, got, c.want)
+		}
+		for _, leak := range []string{net.IPv4(10, 1, 2, 3).String(), "127.0.0.53", "dial", "/var/lib"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("lastErrorMessage(%v) = %q shows %q", c.err, got, leak)
+			}
+		}
 	}
 }

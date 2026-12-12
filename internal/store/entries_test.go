@@ -22,7 +22,7 @@ import (
 // State: read y1 a0 b2; later y0 y1 a1 b2; favourite a0 y3;
 // tag "go" on a0 b0; tag "music" on y0.
 type gridFixture struct {
-	s             *SQLite
+	s             *testDB
 	videos, blogs Folder
 	yt, a, b      Feed
 	goTag, music  Tag
@@ -282,7 +282,7 @@ func TestListEntries_GridQueriesWalkAnIndexInOrder(t *testing.T) {
 	} {
 		for _, unread := range []bool{false, true} {
 			for _, after := range []*Cursor{nil, cursor} {
-				query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: after})
+				query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: after}, 1)
 				mustNoErr(t, err)
 				plan := explain(t, s, query, args...)
 				// "SCAN e USING INDEX x" is an ordered index walk (fine);
@@ -301,7 +301,7 @@ func TestListEntries_GridQueriesWalkAnIndexInOrder(t *testing.T) {
 	// never scan the table.
 	for _, sc := range []Scope{{Kind: ScopeFolder, ID: 1}, {Kind: ScopeFolder, ID: 1, FeedKind: KindRSS}, {Kind: ScopeTag, ID: 1}} {
 		for _, unread := range []bool{false, true} {
-			query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: cursor})
+			query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: cursor}, 1)
 			mustNoErr(t, err)
 			if plan := explain(t, s, query, args...); fullTableScan(plan, "e") {
 				t.Errorf("%s unread=%v: plan scans every entry:\n%s", sc.Kind, unread, plan)
@@ -333,13 +333,14 @@ func TestListEntries_GridQueriesWalkAnIndexInOrder(t *testing.T) {
 // checkUnreadCountsPlan fails the test unless the unread counts query
 // answers each feed's count from the covering partial index entries_unread
 // and drives each digest's arm from its membership table (digest_feeds
-// "dfe", digest_folders "dfo", digest_tags "dt"): it may scan the feeds
-// ("f", one count each) and the memberships, but it only ever looks up the
+// "dfe", digest_folders "dfo", digest_tags "dt"): it may scan or search the
+// feeds ("f", one count each; searched by owner) and the memberships
+// (searched by the owner's digests), but it only ever looks up the
 // entries ("e"), entry tags ("et") and folder feeds ("ff") they lead to, so
 // it never walks every unread entry or every entry tag of the library.
-func checkUnreadCountsPlan(t *testing.T, db string, s *SQLite) {
+func checkUnreadCountsPlan(t *testing.T, db string, s *testDB) {
 	t.Helper()
-	plan := explain(t, s, unreadCountsSQL)
+	plan := explain(t, s, unreadCountsSQL, 1)
 	lines := strings.Split(plan, "\n")
 	searches := map[string][]string{
 		"e":  {"SEARCH e USING COVERING INDEX entries_unread (feed_id=?)", "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"},
@@ -359,7 +360,9 @@ func checkUnreadCountsPlan(t *testing.T, db string, s *SQLite) {
 		}
 	}
 	for _, drive := range scans {
-		if !slices.ContainsFunc(lines, func(l string) bool { return l == "SCAN "+drive || strings.HasPrefix(l, "SCAN "+drive+" ") }) {
+		if !slices.ContainsFunc(lines, func(l string) bool {
+			return l == "SCAN "+drive || strings.HasPrefix(l, "SCAN "+drive+" ") || strings.HasPrefix(l, "SEARCH "+drive+" ")
+		}) {
 			ok = false
 		}
 	}
@@ -373,12 +376,12 @@ func checkUnreadCountsPlan(t *testing.T, db string, s *SQLite) {
 // ("e") only by rowid, from the candidates, and never walks a library-wide
 // grid index (entries_pub, entries_read_pub) or scans the entries under any
 // alias.
-func checkDigestPlans(t *testing.T, db string, s *SQLite, sc Scope, cursor *Cursor) {
+func checkDigestPlans(t *testing.T, db string, s *testDB, sc Scope, cursor *Cursor) {
 	t.Helper()
 	const byRowid = "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"
 	for _, unread := range []bool{false, true} {
 		for _, after := range []*Cursor{nil, cursor} {
-			query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: after})
+			query, args, err := listQuerySQL(ListQuery{Scope: sc, UnreadOnly: unread, Limit: config.ScopePageSize, After: after}, 1)
 			mustNoErr(t, err)
 			plan := explain(t, s, query, args...)
 			lines := strings.Split(plan, "\n")
@@ -419,7 +422,7 @@ const (
 // with the digests Old (folder Old: few, old entries), Most (folder Most:
 // most of the library), Rare (tag only) and Empty (no sources).
 type planLibrary struct {
-	s       *SQLite
+	s       *testDB
 	path    string
 	digests []Scope
 }
@@ -466,7 +469,7 @@ func (lib *planLibrary) open(t *testing.T) {
 	mustNoErr(t, err)
 	s.now = func() time.Time { return t0 }
 	t.Cleanup(func() { _ = s.Close() })
-	lib.s = s
+	lib.s = asUser1(s)
 }
 
 // reopenAnalyzed writes the statistics a long-running database has (ANALYZE,
@@ -492,7 +495,7 @@ func fullTableScan(plan, alias string) bool {
 	})
 }
 
-func explain(t *testing.T, s *SQLite, query string, args ...any) string {
+func explain(t *testing.T, s *testDB, query string, args ...any) string {
 	t.Helper()
 	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	mustNoErr(t, err)

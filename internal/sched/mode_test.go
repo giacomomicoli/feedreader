@@ -40,7 +40,7 @@ func TestSetMode_SwitchesTheURLAndFetchesItAtOnceAsANewSubscription(t *testing.T
 	s := newClockedScheduler(t, st, fetcher, clock)
 	clock.Advance(time.Minute)
 
-	got, err := s.SetMode(t.Context(), f.ID, resolve.ModeShorts)
+	got, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeShorts)
 	mustNoErr(t, err)
 	stored := getFeed(t, st, f.ID)
 	if got != stored {
@@ -78,7 +78,7 @@ func TestSetMode_SwitchesTheURLAndFetchesItAtOnceAsANewSubscription(t *testing.T
 	}
 
 	// And back: all uploads again.
-	_, err = s.SetMode(t.Context(), f.ID, resolve.ModeBoth)
+	_, err = s.SetMode(t.Context(), 1, f.ID, resolve.ModeBoth)
 	mustNoErr(t, err)
 	if back := getFeed(t, st, f.ID); back.URL != chanFeedURL || !back.InitialPending {
 		t.Errorf("after switching back: %+v", back)
@@ -91,7 +91,7 @@ func TestSetMode_SameModeChangesNothing(t *testing.T) {
 	const spelled = "http://youtube.com/feeds/videos.xml?channel_id=" + chanID
 	f := addFeedOfKind(t, st, store.KindYouTube, spelled, t0.Add(time.Hour))
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), newClock(t0))
-	got, err := s.SetMode(t.Context(), f.ID, resolve.ModeBoth)
+	got, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeBoth)
 	mustNoErr(t, err)
 	if got != f || getFeed(t, st, f.ID) != f {
 		t.Errorf("SetMode to the current mode changed the feed: %+v, want %+v", getFeed(t, st, f.ID), f)
@@ -122,7 +122,7 @@ func TestSetMode_Refusals(t *testing.T) {
 		{"missing feed", pl.ID + 100, resolve.ModeShorts, store.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := s.SetMode(t.Context(), tc.id, tc.mode); !errors.Is(err, tc.want) {
+			if _, err := s.SetMode(t.Context(), 1, tc.id, tc.mode); !errors.Is(err, tc.want) {
 				t.Errorf("err = %v, want %v", err, tc.want)
 			}
 		})
@@ -156,7 +156,7 @@ func TestSetMode_PollInFlightWritesNothingToTheSwitchedFeed(t *testing.T) {
 		s.poll(context.Background(), f)
 	}()
 	<-started
-	_, err := s.SetMode(t.Context(), f.ID, resolve.ModeVideos)
+	_, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeVideos)
 	mustNoErr(t, err)
 	close(release)
 	<-done
@@ -238,10 +238,10 @@ func TestSubscribe_ModeFeedIsNeverPending(t *testing.T) {
 			st := openStore(t)
 			fetcher := downFetcher(statusErr(chanFeedURL, http.StatusNotFound), namedChanPage())
 			s := newClockedScheduler(t, st, fetcher, newClock(t0))
-			if p, err := s.Preview(t.Context(), u); err == nil || p != nil {
+			if p, err := s.Preview(t.Context(), 1, u); err == nil || p != nil {
 				t.Errorf("Preview = %+v, %v; want the fetch error", p, err)
 			}
-			_, err := s.Subscribe(t.Context(), Subscription{FeedURL: u, AllowPending: true})
+			_, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: u, AllowPending: true})
 			var se *fetch.StatusError
 			if !errors.As(err, &se) || se.StatusCode != http.StatusNotFound {
 				t.Errorf("Subscribe err = %v; want the 404", err)
@@ -271,7 +271,7 @@ func TestSubscribe_ModeFeedURL(t *testing.T) {
 		return chanFeed(t, r.URL), nil
 	})
 	s := newClockedScheduler(t, st, fetcher, newClock(t0))
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: chanVideosFeed})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: chanVideosFeed})
 	mustNoErr(t, err)
 	if feed.URL != chanVideosFeed || feed.Kind != store.KindYouTube || feed.InitialPending || feed.IconURL != wantAvatar(t) {
 		t.Errorf("stored %+v", feed)
@@ -312,7 +312,7 @@ func TestSetMode_KeepsARateLimitWait(t *testing.T) {
 			pollOnce(t, s, st, f.ID)
 			before := getFeed(t, st, f.ID)
 			clock.Advance(time.Minute)
-			got, err := s.SetMode(t.Context(), f.ID, resolve.ModeShorts)
+			got, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeShorts)
 			mustNoErr(t, err)
 			want := clock.Now()
 			if tc.keep {
@@ -338,7 +338,7 @@ func TestSetMode_KeepsARateLimitWaitAcrossARestart(t *testing.T) {
 	pollOnce(t, s, st, f.ID)
 	before := getFeed(t, st, f.ID)
 	restarted := newClockedScheduler(t, st, staticFetcher(nil, nil), clock)
-	got, err := restarted.SetMode(t.Context(), f.ID, resolve.ModeVideos)
+	got, err := restarted.SetMode(t.Context(), 1, f.ID, resolve.ModeVideos)
 	mustNoErr(t, err)
 	if !got.NextFetchAt.Equal(before.NextFetchAt) || !got.NextFetchAt.After(clock.Now()) {
 		t.Errorf("next fetch %s after the switch; want the rate limit's %s", got.NextFetchAt, before.NextFetchAt)
@@ -357,6 +357,7 @@ func TestSetMode_RateLimitOfAnotherFeedDoesNotCount(t *testing.T) {
 	// Unsubscribed, and its id given to a new subscription of the channel
 	// that failed with a plain 404.
 	mustNoErr(t, st.DeleteFeed(t.Context(), f.ID))
+	allowFeedIDReuse(t, st)
 	// (Another spelling: within the same second only the URL tells two
 	// subscriptions apart, as in writeFeed.)
 	g := addFeedOfKind(t, st, store.KindYouTube, "http://youtube.com/feeds/videos.xml?channel_id="+chanID, t0.Add(time.Hour))
@@ -364,7 +365,7 @@ func TestSetMode_RateLimitOfAnotherFeedDoesNotCount(t *testing.T) {
 		t.Fatalf("new subscription got id %d, not the deleted %d", g.ID, f.ID)
 	}
 	mustNoErr(t, st.RecordFetchError(t.Context(), g.ID, "HTTP 404 from upstream", t0, t0.Add(time.Hour)))
-	got, err := s.SetMode(t.Context(), g.ID, resolve.ModeVideos)
+	got, err := s.SetMode(t.Context(), 1, g.ID, resolve.ModeVideos)
 	mustNoErr(t, err)
 	if !got.NextFetchAt.Equal(clock.Now()) {
 		t.Errorf("next fetch %s; want now: the rate limit was another subscription's", got.NextFetchAt)
@@ -379,17 +380,17 @@ func TestSetMode_KeptRateLimitWaitCannotBeShortenedLater(t *testing.T) {
 	const wait = 6 * time.Hour
 	for _, tc := range []struct {
 		name   string
-		change func(t *testing.T, s *Scheduler, st store.Store, f store.Feed)
+		change func(t *testing.T, s *Scheduler, st testStore, f store.Feed)
 	}{
-		{"shorter interval", func(t *testing.T, s *Scheduler, st store.Store, f store.Feed) {
+		{"shorter interval", func(t *testing.T, s *Scheduler, st testStore, f store.Feed) {
 			mustNoErr(t, st.SetFeedInterval(t.Context(), f.ID, int(config.MinPollInterval/time.Second)))
-			mustNoErr(t, s.Reschedule(t.Context(), f.ID))
+			mustNoErr(t, s.Reschedule(t.Context(), 1, f.ID))
 		}},
-		{"digest time", func(t *testing.T, s *Scheduler, st store.Store, f store.Feed) {
+		{"digest time", func(t *testing.T, s *Scheduler, st testStore, f store.Feed) {
 			// An hour from now in the server's time zone.
 			local := s.now().In(s.loc).Add(time.Hour)
 			timedDigest(t, st, "Morning", local.Hour()*minutesPerHour+local.Minute(), store.DigestSources{FeedIDs: []int64{f.ID}})
-			mustNoErr(t, s.ScheduleIngest(t.Context(), []int64{f.ID}))
+			mustNoErr(t, s.ScheduleIngest(t.Context(), 1, []int64{f.ID}))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,7 +402,7 @@ func TestSetMode_KeptRateLimitWaitCannotBeShortenedLater(t *testing.T) {
 			pollOnce(t, s, st, f.ID)
 			before := getFeed(t, st, f.ID)
 			clock.Advance(time.Minute)
-			switched, err := s.SetMode(t.Context(), f.ID, resolve.ModeVideos)
+			switched, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeVideos)
 			mustNoErr(t, err)
 			if !switched.NextFetchAt.Equal(before.NextFetchAt) || switched.LastError == "" ||
 				switched.ErrorCount != before.ErrorCount {
@@ -420,7 +421,7 @@ func TestSetMode_KeptRateLimitWaitCannotBeShortenedLater(t *testing.T) {
 		f := addFeedOfKind(t, st, store.KindYouTube, chanFeedURL, t0)
 		s := newClockedScheduler(t, st, staticFetcher(nil, statusErr(chanFeedURL, http.StatusNotFound)), clock)
 		pollOnce(t, s, st, f.ID)
-		switched, err := s.SetMode(t.Context(), f.ID, resolve.ModeVideos)
+		switched, err := s.SetMode(t.Context(), 1, f.ID, resolve.ModeVideos)
 		mustNoErr(t, err)
 		if !switched.NextFetchAt.Equal(clock.Now()) || switched.LastError != "" || switched.ErrorCount != 0 {
 			t.Errorf("after the switch: %+v; want a fresh start, due now", switched)
@@ -446,7 +447,7 @@ func TestSetMode_FirstFetchAfterASwitchQueuesNoTranscripts(t *testing.T) {
 	clock := newClock(t0.Add(time.Hour))
 	s.now = clock.Now
 
-	_, err = s.SetMode(t.Context(), f.ID, resolve.ModeShorts)
+	_, err = s.SetMode(t.Context(), 1, f.ID, resolve.ModeShorts)
 	mustNoErr(t, err)
 	if on, err := st.FeedTranscripts(t.Context(), f.ID); err != nil || !on {
 		t.Fatalf("source's transcript switch after the switch = %v, %v; want on", on, err)

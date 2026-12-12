@@ -16,7 +16,7 @@ import (
 // Pages are full documents: the "layout" template with a page-specific
 // "main". Each page template set is a clone of the base set, built once at
 // startup (html/template sets cannot be cloned after first execution).
-var pageNames = []string{"home", "entry", "add", "feed", "digest", "confirm", "error"}
+var pageNames = []string{"home", "entry", "add", "feed", "digest", "confirm", "error", "users", "account"}
 
 // renderer holds the parsed templates.
 type renderer struct {
@@ -62,10 +62,12 @@ func isHTMX(r *http.Request) bool {
 
 // writeHTML sends a fully rendered buffer. Rendering always happens into a
 // buffer first so that template errors can still produce a clean 500.
+// Pages show one user's data, so no cache (the browser's back-forward
+// cache after sign-out, a shared proxy) may keep them.
 func writeHTML(w http.ResponseWriter, status int, body *bytes.Buffer) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-cache")
+	h.Set("Cache-Control", "no-store")
 	h.Add("Vary", "HX-Request")
 	w.WriteHeader(status)
 	_, _ = body.WriteTo(w)
@@ -75,22 +77,22 @@ func writeHTML(w http.ResponseWriter, status int, body *bytes.Buffer) {
 func (s *server) loadSidebarData(ctx context.Context) (sidebarData, error) {
 	var d sidebarData
 	var err error
-	if d.folders, err = s.store.ListFolders(ctx); err != nil {
+	if d.folders, err = s.us(ctx).ListFolders(ctx); err != nil {
 		return d, fmt.Errorf("list folders: %w", err)
 	}
-	if d.feeds, err = s.store.ListFeeds(ctx); err != nil {
+	if d.feeds, err = s.us(ctx).ListFeeds(ctx); err != nil {
 		return d, fmt.Errorf("list feeds: %w", err)
 	}
-	if d.digests, err = s.store.ListDigests(ctx); err != nil {
+	if d.digests, err = s.us(ctx).ListDigests(ctx); err != nil {
 		return d, fmt.Errorf("list digests: %w", err)
 	}
-	if d.tags, err = s.store.ListTags(ctx); err != nil {
+	if d.tags, err = s.us(ctx).ListTags(ctx); err != nil {
 		return d, fmt.Errorf("list tags: %w", err)
 	}
-	if d.counts, err = s.store.UnreadCounts(ctx); err != nil {
+	if d.counts, err = s.us(ctx).UnreadCounts(ctx); err != nil {
 		return d, fmt.Errorf("unread counts: %w", err)
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, 0)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), 0)
 	if err != nil {
 		return d, fmt.Errorf("transcript switches: %w", err)
 	}
@@ -114,6 +116,9 @@ func (s *server) renderPageWith(w http.ResponseWriter, r *http.Request, status i
 	if !ok {
 		s.fail(w, r, fmt.Errorf("unknown page %q", page))
 		return
+	}
+	if sess, ok := sessionOf(r.Context()); ok {
+		sb.Account = &accountView{Username: sess.user.Username, IsAdmin: sess.user.IsAdmin}
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", layoutData{Title: title, Sidebar: sb, Main: main}); err != nil {
@@ -204,6 +209,8 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrInvalid):
 		s.log.Debug("invalid input", "method", r.Method, "path", r.URL.Path, "err", err)
 		status, msg = http.StatusBadRequest, "That value is not valid."
+	case errors.Is(err, store.ErrLimit):
+		status, msg = http.StatusUnprocessableEntity, "This account has reached its limit for that: delete something first."
 	case errors.As(err, &mbe):
 		status, msg = http.StatusRequestEntityTooLarge, "The request is too large."
 	case errors.Is(err, context.Canceled):

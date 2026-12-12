@@ -17,7 +17,7 @@ import (
 
 // Video transcripts in the UI: the status line and "Fetch transcript"
 // button under the entry drawer's tabs, the lazily loaded Transcription
-// tab, the global switch at the bottom of the sidebar, and the per-source
+// tab, your account's switch at the bottom of the sidebar, and the per-source
 // switch on a YouTube feed's settings page. Every text is plain and
 // escaped by html/template; nothing here is ever template.HTML.
 
@@ -125,11 +125,11 @@ func newTranscriptStatus(id int64, st store.TranscriptState, sw sched.Transcript
 
 // transcriptStatusOf builds the status line of entry e, a video.
 func (s *server) transcriptStatusOf(ctx context.Context, e store.EntryView) (*transcriptStatusView, error) {
-	st, err := s.store.TranscriptStateOf(ctx, e.ID)
+	st, err := s.us(ctx).TranscriptStateOf(ctx, e.ID)
 	if err != nil {
 		return nil, fmt.Errorf("transcript state of entry %d: %w", e.ID, err)
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, e.FeedID)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), e.FeedID)
 	if err != nil {
 		return nil, fmt.Errorf("transcript switches of feed %d: %w", e.FeedID, err)
 	}
@@ -146,7 +146,7 @@ func (s *server) handleEntryTranscript(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	t, err := s.store.GetTranscript(r.Context(), id)
+	t, err := s.us(r.Context()).GetTranscript(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeError(w, r, http.StatusNotFound, "This entry has no transcript.")
@@ -172,7 +172,7 @@ func (s *server) handleTranscriptDownload(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	t, err := s.store.GetTranscript(ctx, id)
+	t, err := s.us(ctx).GetTranscript(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			s.writeError(w, r, http.StatusNotFound, "This entry has no transcript.")
@@ -181,7 +181,7 @@ func (s *server) handleTranscriptDownload(w http.ResponseWriter, r *http.Request
 		s.fail(w, r, fmt.Errorf("get transcript of entry %d: %w", id, err))
 		return
 	}
-	e, err := s.store.GetEntry(ctx, id)
+	e, err := s.us(ctx).GetEntry(ctx, id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -212,7 +212,7 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	reqErr := s.sched.RequestTranscript(ctx, id)
+	reqErr := s.sched.RequestTranscript(ctx, userID(ctx), id)
 	var refusal string
 	switch {
 	case reqErr == nil:
@@ -222,6 +222,9 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		refusal = "Not queued: transcripts are off for this entry."
 	case errors.Is(reqErr, store.ErrConflict):
 		refusal = "Not queued: the transcript is already fetched."
+	case errors.Is(reqErr, store.ErrLimit):
+		refusal = fmt.Sprintf("Not queued: you already have %d transcripts waiting. Try again when some are done.",
+			config.MaxQueuedTranscriptsPerUser)
 	default:
 		s.fail(w, r, fmt.Errorf("request transcript of entry %d: %w", id, reqErr))
 		return
@@ -234,7 +237,7 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, entryHref(id), http.StatusSeeOther)
 		return
 	}
-	e, err := s.store.GetEntry(ctx, id)
+	e, err := s.us(ctx).GetEntry(ctx, id)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("get entry %d: %w", id, err))
 		return
@@ -255,11 +258,11 @@ func (s *server) handleTranscriptFetch(w http.ResponseWriter, r *http.Request) {
 
 func entryHref(id int64) string { return "/entries/" + strconv.FormatInt(id, 10) }
 
-// transcriptsSettingView is the global switch at the bottom of the
+// transcriptsSettingView is the account's own switch at the bottom of the
 // sidebar.
 type transcriptsSettingView struct {
 	Allowed bool // FR_TRANSCRIPTS
-	On      bool // the global setting
+	On      bool // the user's own setting
 	Note    string
 	Saved   bool
 	Error   string
@@ -278,7 +281,7 @@ func newTranscriptsSetting(allowed, on bool) *transcriptsSettingView {
 	return v
 }
 
-// handleTranscriptsSetting turns the global transcript switch on or off
+// handleTranscriptsSetting turns the signed-in user's transcript switch on or off
 // (POST /settings/transcripts, checkbox "transcripts"): the switch again
 // plus the sidebar counts for htmx, a 303 to the home page otherwise.
 // Turning it on while FR_TRANSCRIPTS=false is refused (409).
@@ -289,7 +292,7 @@ func (s *server) handleTranscriptsSetting(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	on := r.PostForm.Get("transcripts") == formChecked
-	err := s.sched.SetTranscripts(ctx, on)
+	err := s.sched.SetTranscripts(ctx, userID(ctx), on)
 	status, refusal := http.StatusOK, ""
 	switch {
 	case err == nil:
@@ -307,7 +310,7 @@ func (s *server) handleTranscriptsSetting(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, 0)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), 0)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("transcript switches: %w", err))
 		return
@@ -348,7 +351,7 @@ func newFeedTranscripts(f store.Feed, sw sched.TranscriptSwitches) *feedTranscri
 	case !sw.Server:
 		v.Note = "On for this source, but transcripts are disabled on this server (FR_TRANSCRIPTS=false)."
 	case !sw.Global:
-		v.Note = "On for this source, but video transcripts are off globally (bottom of the sidebar)."
+		v.Note = "On for this source, but your video transcripts are off (bottom of the sidebar)."
 	default:
 		v.Note = "On: new videos of this source get their transcript."
 	}
@@ -372,7 +375,7 @@ func (s *server) handleFeedTranscripts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	on := r.PostForm.Get("transcripts") == formChecked
-	if err := s.sched.SetFeedTranscripts(ctx, f.ID, on); err != nil {
+	if err := s.sched.SetFeedTranscripts(ctx, userID(ctx), f.ID, on); err != nil {
 		s.fail(w, r, fmt.Errorf("set transcripts of feed %d: %w", f.ID, err))
 		return
 	}
@@ -380,7 +383,7 @@ func (s *server) handleFeedTranscripts(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, settingsHref(f.ID), http.StatusSeeOther)
 		return
 	}
-	sw, err := s.sched.TranscriptSwitchesOf(ctx, f.ID)
+	sw, err := s.sched.TranscriptSwitchesOf(ctx, userID(ctx), f.ID)
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("transcript switches of feed %d: %w", f.ID, err))
 		return

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/sched"
 	"github.com/giacomomicoli/feedreader/internal/store"
 )
@@ -91,7 +92,7 @@ func (s *server) digestForPath(r *http.Request) (store.Digest, error) {
 	if err != nil {
 		return store.Digest{}, err
 	}
-	d, err := s.store.GetDigest(r.Context(), id)
+	d, err := s.us(r.Context()).GetDigest(r.Context(), id)
 	if err != nil {
 		return store.Digest{}, fmt.Errorf("get digest %d: %w", id, err)
 	}
@@ -110,9 +111,13 @@ func (s *server) handleDigestCreate(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, msg)
 		return
 	}
-	d, err := s.store.CreateDigest(r.Context(), name)
+	d, err := s.us(r.Context()).CreateDigest(r.Context(), name)
 	if errors.Is(err, store.ErrConflict) {
 		s.formError(w, r, "A digest with that name already exists.")
+		return
+	}
+	if errors.Is(err, store.ErrLimit) {
+		s.formError(w, r, fmt.Sprintf("An account can have at most %d digests.", config.MaxDigestsPerUser))
 		return
 	}
 	if err != nil {
@@ -140,19 +145,19 @@ func (s *server) handleDigestSettings(w http.ResponseWriter, r *http.Request) {
 
 // digestSettings builds the settings page of d.
 func (s *server) digestSettings(ctx context.Context, d store.Digest) (digestSettingsView, error) {
-	src, err := s.store.DigestSources(ctx, d.ID)
+	src, err := s.us(ctx).DigestSources(ctx, d.ID)
 	if err != nil {
 		return digestSettingsView{}, fmt.Errorf("sources of digest %d: %w", d.ID, err)
 	}
-	folders, err := s.store.ListFolders(ctx)
+	folders, err := s.us(ctx).ListFolders(ctx)
 	if err != nil {
 		return digestSettingsView{}, fmt.Errorf("list folders: %w", err)
 	}
-	feeds, err := s.store.ListFeeds(ctx)
+	feeds, err := s.us(ctx).ListFeeds(ctx)
 	if err != nil {
 		return digestSettingsView{}, fmt.Errorf("list feeds: %w", err)
 	}
-	tags, err := s.store.ListTags(ctx)
+	tags, err := s.us(ctx).ListTags(ctx)
 	if err != nil {
 		return digestSettingsView{}, fmt.Errorf("list tags: %w", err)
 	}
@@ -169,7 +174,7 @@ func (s *server) digestSettings(ctx context.Context, d store.Digest) (digestSett
 		v.IngestValue = clockTime(d.IngestMinute)
 		v.NextIngest = next.In(s.loc).Format(absTimeLayout)
 		v.NextIngestRel = relTime(next, now)
-		ids, err := s.store.DigestFeedIDs(ctx, d.ID)
+		ids, err := s.us(ctx).DigestFeedIDs(ctx, d.ID)
 		if err != nil {
 			return digestSettingsView{}, fmt.Errorf("feeds of digest %d: %w", d.ID, err)
 		}
@@ -242,7 +247,7 @@ func (s *server) handleDigestRename(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, msg)
 		return
 	}
-	err = s.store.RenameDigest(r.Context(), d.ID, name)
+	err = s.us(r.Context()).RenameDigest(r.Context(), d.ID, name)
 	if errors.Is(err, store.ErrConflict) {
 		s.formError(w, r, "A digest with that name already exists.")
 		return
@@ -285,7 +290,7 @@ func (s *server) handleDigestSchedule(w http.ResponseWriter, r *http.Request) {
 		s.formError(w, r, err.Error())
 		return
 	}
-	if err := s.store.SetDigestIngest(r.Context(), d.ID, minute, set); err != nil {
+	if err := s.us(r.Context()).SetDigestIngest(r.Context(), d.ID, minute, set); err != nil {
 		s.fail(w, r, fmt.Errorf("set ingestion time of digest %d: %w", d.ID, err))
 		return
 	}
@@ -328,7 +333,7 @@ func (s *server) handleDigestSources(w http.ResponseWriter, r *http.Request) {
 			*field.list = append(*field.list, id)
 		}
 	}
-	err = s.store.SetDigestSources(r.Context(), d.ID, src, f.Get(sourceOffered))
+	err = s.us(r.Context()).SetDigestSources(r.Context(), d.ID, src, f.Get(sourceOffered))
 	if errors.Is(err, store.ErrConflict) {
 		s.staleSourcesForm(w, r, d)
 		return
@@ -372,9 +377,9 @@ func (s *server) staleSourcesForm(w http.ResponseWriter, r *http.Request, d stor
 // its ingestion time now comes first. The change is stored either way, so a
 // failure is only logged: the feeds' next polls schedule the digest time.
 func (s *server) scheduleDigest(ctx context.Context, id int64) {
-	ids, err := s.store.DigestFeedIDs(ctx, id)
+	ids, err := s.us(ctx).DigestFeedIDs(ctx, id)
 	if err == nil {
-		err = s.sched.ScheduleIngest(ctx, ids)
+		err = s.sched.ScheduleIngest(ctx, userID(ctx), ids)
 	}
 	if err != nil {
 		s.log.Warn("could not schedule the digest's ingestion time", "digest", id, "err", err)
@@ -410,7 +415,7 @@ func (s *server) handleDigestDelete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.store.DeleteDigest(r.Context(), d.ID); err != nil {
+	if err := s.us(r.Context()).DeleteDigest(r.Context(), d.ID); err != nil {
 		s.fail(w, r, fmt.Errorf("delete digest %d: %w", d.ID, err))
 		return
 	}

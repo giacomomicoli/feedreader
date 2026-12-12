@@ -173,6 +173,109 @@ const (
 	YouTubeFallbackAddTimeout = 30 * time.Second
 )
 
+// Accounts: sign-in, sessions, invites and per-user caps.
+const (
+	// UsernameMaxLen is the longest username, which is lower case
+	// [a-z0-9._-] only (no look-alike characters in the user list).
+	UsernameMaxLen = 32
+	// PasswordMinLen is the shortest password, in characters; there are
+	// no composition rules.
+	PasswordMinLen = 12
+	// PasswordMaxBytes bounds the password input hashed on every attempt.
+	PasswordMaxBytes = 1024
+
+	// Argon2Time, Argon2MemoryKiB and Argon2Threads are the argon2id cost
+	// of a new password hash (OWASP's minimum for argon2id). A stored hash
+	// with other parameters is rehashed at the next sign-in.
+	Argon2Time      = 2
+	Argon2MemoryKiB = 19 * 1024
+	Argon2Threads   = 1
+	// HashSlots is how many password hashes may run at once; each holds
+	// Argon2MemoryKiB of memory, so this bounds what unauthenticated
+	// sign-in attempts can make the server allocate.
+	HashSlots = 2
+	// HashWait is how long an attempt waits for a free slot before it is
+	// answered "busy, try again".
+	HashWait = 5 * time.Second
+	// BusyRetryAfter is the Retry-After sent with every "busy, try
+	// again" answer to a sign-in, sign-up, setup or password change.
+	BusyRetryAfter = 5 * time.Second
+
+	// LoginFreeFailures is how many wrong passwords in a row a username
+	// gets before its attempts are delayed.
+	LoginFreeFailures = 5
+	// LoginDelayStep is the first delay; each further wrong password in a
+	// row doubles it, up to LoginDelayCap. After the delay the attempt
+	// always goes ahead: there is no lockout.
+	LoginDelayStep = 250 * time.Millisecond
+	LoginDelayCap  = 3 * time.Second
+	// Attempts for one username take turns, one password check at a time.
+	// LoginMaxWaiting attempts may wait for their turn, each at most
+	// LoginTurnWait; more are refused as busy.
+	LoginMaxWaiting = 4
+	LoginTurnWait   = 15 * time.Second
+	// LoginTrackedNames bounds the usernames whose failures are kept in
+	// memory, so random names cannot grow it.
+	LoginTrackedNames = 10_000
+
+	// SessionMaxAge is the longest a sign-in lasts.
+	SessionMaxAge = 30 * 24 * time.Hour
+	// SessionIdle ends a session left unused that long.
+	SessionIdle = 7 * 24 * time.Hour
+	// SessionTouch is how often a session's last-seen time is written.
+	SessionTouch = 5 * time.Minute
+	// SessionPurgeInterval is how often expired sessions are deleted.
+	SessionPurgeInterval = 1 * time.Hour
+	// MaxSessionsPerUser keeps a user's newest sign-ins only.
+	MaxSessionsPerUser = 10
+
+	// InviteTTL is how long an invite link can be used.
+	InviteTTL = 7 * 24 * time.Hour
+	// MaxOpenInvites is how many unused, unexpired invites an
+	// administrator may have at once.
+	MaxOpenInvites = 20
+	// MaxUsers caps the accounts on one server.
+	MaxUsers = 50
+
+	// Per-user caps. Users share the fetch workers, the server's standing
+	// with YouTube and the disk: these bound what one account can take.
+	MaxFeedsPerUser   = 500
+	MaxFoldersPerUser = 200
+	MaxTagsPerUser    = 1000
+	MaxDigestsPerUser = 50
+	// MaxQueuedTranscriptsPerUser bounds a user's queued transcripts when
+	// they ask for one by hand: the queue is shared and served one video at
+	// a time, so one account cannot push everyone else's back by days.
+	MaxQueuedTranscriptsPerUser = 100
+
+	// How often one user can make the server fetch on demand: a burst,
+	// then one more every interval. Refreshing everything can fetch up to
+	// MaxFeedsPerUser sources; a single source, one; an add-flow check
+	// (finding a site's feeds, previewing one, subscribing) a few.
+	RefreshAllBurst  = 5
+	RefreshAllEvery  = 5 * time.Minute
+	RefreshFeedBurst = 10
+	RefreshFeedEvery = 30 * time.Second
+	AddChecksBurst   = 20
+	AddChecksEvery   = 15 * time.Second
+)
+
+// Signup modes (FR_SIGNUP): who may create an account.
+const (
+	// SignupInvite: through an invite link from an administrator.
+	SignupInvite = "invite"
+	// SignupClosed: nobody; invite links are refused and none can be made.
+	SignupClosed = "closed"
+	// SignupOpen: anyone who can reach the server, from the sign-in page.
+	SignupOpen = "open"
+)
+
+// Private-address fetch policies (FR_FETCH_PRIVATE).
+const (
+	FetchPrivateAllow = "allow"
+	FetchPrivateDeny  = "deny"
+)
+
 // Config is the runtime configuration.
 type Config struct {
 	Listen              string        // FR_LISTEN
@@ -198,6 +301,27 @@ type Config struct {
 	// default). Set to false, a failing feed is only retried. See the
 	// YouTube fallback constants.
 	YouTubeFallback bool
+	// Signup says who may create an account (FR_SIGNUP): SignupInvite (the
+	// default), SignupClosed or SignupOpen.
+	Signup string
+	// FetchPrivate is FR_FETCH_PRIVATE as set: FetchPrivateAllow,
+	// FetchPrivateDeny, or "" to follow Signup (see DenyPrivateFetches).
+	FetchPrivate string
+}
+
+// DenyPrivateFetches reports whether fetches to loopback, private,
+// link-local and other non-public addresses are refused. FR_FETCH_PRIVATE
+// decides when set; unset, they are refused only with FR_SIGNUP=open, where
+// the operator no longer chooses who can make the server fetch a URL. The
+// policy is the server's, for every user and every fetch.
+func (c Config) DenyPrivateFetches() bool {
+	switch c.FetchPrivate {
+	case FetchPrivateDeny:
+		return true
+	case FetchPrivateAllow:
+		return false
+	}
+	return c.Signup == SignupOpen
 }
 
 // DefaultUserAgent returns "<app-name>/<version> (+<repo-url>)".
@@ -218,6 +342,7 @@ func Default() Config {
 		LogLevel:            slog.LevelInfo,
 		Transcripts:         true,
 		YouTubeFallback:     true,
+		Signup:              SignupInvite,
 	}
 }
 
@@ -299,6 +424,19 @@ func fromMap(vals map[string]string) (Config, error) {
 		} else {
 			c.YouTubeFallback = b
 		}
+	}
+	switch v := vals["FR_SIGNUP"]; v {
+	case "":
+	case SignupInvite, SignupClosed, SignupOpen:
+		c.Signup = v
+	default:
+		errs = append(errs, fmt.Errorf("FR_SIGNUP: must be %s, %s or %s", SignupInvite, SignupClosed, SignupOpen))
+	}
+	switch v := vals["FR_FETCH_PRIVATE"]; v {
+	case "", FetchPrivateAllow, FetchPrivateDeny:
+		c.FetchPrivate = v
+	default:
+		errs = append(errs, fmt.Errorf("FR_FETCH_PRIVATE: must be %s or %s", FetchPrivateAllow, FetchPrivateDeny))
 	}
 	for h := range strings.SplitSeq(vals["FR_ALLOWED_HOSTS"], ",") {
 		if h = strings.TrimSpace(h); h != "" {

@@ -47,7 +47,7 @@ func loadZone(t *testing.T, name string) *time.Location {
 
 // timedDigest creates a digest made of src, with the ingestion time minute
 // (a negative minute = none).
-func timedDigest(t *testing.T, st store.Store, name string, minute int, src store.DigestSources) store.Digest {
+func timedDigest(t *testing.T, st testStore, name string, minute int, src store.DigestSources) store.Digest {
 	t.Helper()
 	ctx := t.Context()
 	d, err := st.CreateDigest(ctx, name)
@@ -439,7 +439,7 @@ func TestPoll_FeedMovedIntoATimedFolderDuringItsFetch(t *testing.T) {
 			fetcher := newFetcher(func(ctx context.Context, _ fetch.Request) (*fetch.Result, error) {
 				// What moving the feed on its settings page does.
 				mustNoErr(t, st.MoveFeed(ctx, f.ID, folder.ID))
-				mustNoErr(t, s.ScheduleIngest(ctx, []int64{f.ID}))
+				mustNoErr(t, s.ScheduleIngest(ctx, 1, []int64{f.ID}))
 				return tc.res, tc.err
 			})
 			s = newZonedScheduler(t, st, fetcher, newClock(polledAt))
@@ -468,12 +468,12 @@ func TestPoll_ChangeCommittedBeforeTheOutcomeIsStored(t *testing.T) {
 		minute   int  // the digest's time before the change; negative = none
 		// apply makes the change and returns the feeds that saving it hands
 		// to ScheduleIngest.
-		apply func(ctx context.Context, st store.Store, feedID, folderID int64, d store.Digest) ([]int64, error)
+		apply func(ctx context.Context, st testStore, feedID, folderID int64, d store.Digest) ([]int64, error)
 	}{
-		{"moved into the folder", false, sevenAM, func(ctx context.Context, st store.Store, feedID, folderID int64, _ store.Digest) ([]int64, error) {
+		{"moved into the folder", false, sevenAM, func(ctx context.Context, st testStore, feedID, folderID int64, _ store.Digest) ([]int64, error) {
 			return []int64{feedID}, st.MoveFeed(ctx, feedID, folderID)
 		}},
-		{"digest time set", true, -1, func(ctx context.Context, st store.Store, _, _ int64, d store.Digest) ([]int64, error) {
+		{"digest time set", true, -1, func(ctx context.Context, st testStore, _, _ int64, d store.Digest) ([]int64, error) {
 			if err := st.SetDigestIngest(ctx, d.ID, sevenAM, true); err != nil {
 				return nil, err
 			}
@@ -503,13 +503,13 @@ func TestPoll_ChangeCommittedBeforeTheOutcomeIsStored(t *testing.T) {
 				for range outcome.failures {
 					mustNoErr(t, st.RecordFetchError(ctx, f.ID, "HTTP 503", polledAt, polledAt))
 				}
-				w := &changeOnIngestRead{Store: st}
+				w := &changeOnIngestRead{testStore: st}
 				s := newZonedScheduler(t, w, staticFetcher(outcome.res, outcome.err), newClock(polledAt))
 				w.change = func(ctx context.Context) {
 					// What saving the feed's or the digest's settings does.
 					ids, err := change.apply(ctx, st, f.ID, folder.ID, d)
 					mustNoErr(t, err)
-					mustNoErr(t, s.ScheduleIngest(ctx, ids))
+					mustNoErr(t, s.ScheduleIngest(ctx, 1, ids))
 				}
 
 				if hold := pollOnce(t, s, st, f.ID); !hold.IsZero() {
@@ -575,12 +575,12 @@ func TestSubscribe_IntoAFolderOfATimedDigest(t *testing.T) {
 	clock := newClock(localTime(1, 4, 0))
 	s := newZonedScheduler(t, st, routeFetcher(routes), clock)
 
-	feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: feedURL, FolderID: folder.ID})
+	feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: feedURL, FolderID: folder.ID})
 	mustNoErr(t, err)
 	if want := localTime(1, 7, 0); !feed.NextFetchAt.Equal(want) || !getFeed(t, st, feed.ID).NextFetchAt.Equal(want) {
 		t.Errorf("into the digest's folder: first poll %s, want %s", feed.NextFetchAt.In(testZone), want)
 	}
-	other, err := s.Subscribe(t.Context(), Subscription{FeedURL: otherURL})
+	other, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: otherURL})
 	mustNoErr(t, err)
 	if want := clock.Now().Add(config.DefaultPollInterval); !other.NextFetchAt.Equal(want) {
 		t.Errorf("without a folder: first poll %s, want %s", other.NextFetchAt, want)
@@ -594,11 +594,11 @@ var cachedAddFetches = []struct {
 	fetch func(t *testing.T, s *Scheduler)
 }{
 	{"Preview", func(t *testing.T, s *Scheduler) {
-		_, err := s.Preview(t.Context(), feedURL)
+		_, err := s.Preview(t.Context(), 1, feedURL)
 		mustNoErr(t, err)
 	}},
 	{"resolver", func(t *testing.T, s *Scheduler) {
-		_, err := s.ResolveFetcher().Fetch(t.Context(), fetch.Request{URL: feedURL, Accept: fetch.FeedAccept})
+		_, err := s.ResolveFetcher().Fetch(WithUser(t.Context(), 1), fetch.Request{URL: feedURL, Accept: fetch.FeedAccept})
 		mustNoErr(t, err)
 	}},
 }
@@ -629,7 +629,7 @@ func TestSubscribe_AFetchFromBeforeTheDigestTimeMakesTheFeedDue(t *testing.T) {
 
 			tc.fetch(t, s)
 			clock.Set(confirmedAt)
-			feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: feedURL, FolderID: folder.ID})
+			feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: feedURL, FolderID: folder.ID})
 			mustNoErr(t, err)
 			if n := fetcher.CallCount(); n != 1 {
 				t.Fatalf("fetches = %d, want 1: Subscribe reuses the cached fetch", n)
@@ -675,7 +675,7 @@ func TestSubscribe_AFetchThatStraddlesTheDigestTimeMakesTheFeedDue(t *testing.T)
 			if tc.fetch != nil {
 				tc.fetch(t, s)
 			}
-			feed, err := s.Subscribe(t.Context(), Subscription{FeedURL: feedURL, FolderID: folder.ID})
+			feed, err := s.Subscribe(t.Context(), 1, Subscription{FeedURL: feedURL, FolderID: folder.ID})
 			mustNoErr(t, err)
 			if n := fetcher.CallCount(); n != 1 {
 				t.Fatalf("fetches = %d, want 1", n)
@@ -694,13 +694,13 @@ func TestSubscribe_AFetchThatStraddlesTheDigestTimeMakesTheFeedDue(t *testing.T)
 // is where a move or a digest change saved on a settings page commits
 // unseen by the read.
 type changeOnIngestRead struct {
-	store.Store
+	testStore
 	done   atomic.Bool
 	change func(ctx context.Context)
 }
 
 func (w *changeOnIngestRead) IngestMinutes(ctx context.Context, feedID, folderID int64) ([]int, error) {
-	minutes, err := w.Store.IngestMinutes(ctx, feedID, folderID)
+	minutes, err := w.testStore.IngestMinutes(ctx, feedID, folderID)
 	if w.done.CompareAndSwap(false, true) {
 		w.change(ctx)
 	}
@@ -720,12 +720,12 @@ func TestSubscribe_DigestChangedBeforeTheFeedIsCreated(t *testing.T) {
 		name   string
 		minute int  // the digest's time before the change; negative = none
 		named  bool // whether the digest names the folder before the change
-		change func(ctx context.Context, st store.Store, d store.Digest, folderID int64) error
+		change func(ctx context.Context, st testStore, d store.Digest, folderID int64) error
 	}{
-		{"digest time set", -1, true, func(ctx context.Context, st store.Store, d store.Digest, _ int64) error {
+		{"digest time set", -1, true, func(ctx context.Context, st testStore, d store.Digest, _ int64) error {
 			return st.SetDigestIngest(ctx, d.ID, sevenAM, true)
 		}},
-		{"folder added to a timed digest", sevenAM, false, func(ctx context.Context, st store.Store, d store.Digest, folderID int64) error {
+		{"folder added to a timed digest", sevenAM, false, func(ctx context.Context, st testStore, d store.Digest, folderID int64) error {
 			folders, err := st.ListFolders(ctx)
 			if err != nil {
 				return err
@@ -752,17 +752,17 @@ func TestSubscribe_DigestChangedBeforeTheFeedIsCreated(t *testing.T) {
 				src.FolderIDs = []int64{folder.ID}
 			}
 			d := timedDigest(t, st, "Morning", tc.minute, src)
-			w := &changeOnIngestRead{Store: st}
+			w := &changeOnIngestRead{testStore: st}
 			s := newZonedScheduler(t, w, staticFetcher(ok(feedURL, doc), nil), newClock(subscribedAt))
 			w.change = func(ctx context.Context) {
 				// What saving the digest's settings does.
 				mustNoErr(t, tc.change(ctx, st, d, folder.ID))
 				ids, err := st.DigestFeedIDs(ctx, d.ID)
 				mustNoErr(t, err)
-				mustNoErr(t, s.ScheduleIngest(ctx, ids))
+				mustNoErr(t, s.ScheduleIngest(ctx, 1, ids))
 			}
 
-			feed, err := s.Subscribe(ctx, Subscription{FeedURL: feedURL, FolderID: folder.ID})
+			feed, err := s.Subscribe(ctx, 1, Subscription{FeedURL: feedURL, FolderID: folder.ID})
 			mustNoErr(t, err)
 			if !w.done.Load() {
 				t.Fatal("Subscribe never read the ingestion times")
@@ -792,7 +792,7 @@ func TestScheduleIngest_OnlyEverMovesAFetchEarlier(t *testing.T) {
 		ids, err := st.DigestFeedIDs(ctx, d.ID)
 		mustNoErr(t, err)
 		drainWake(s)
-		mustNoErr(t, s.ScheduleIngest(ctx, ids))
+		mustNoErr(t, s.ScheduleIngest(ctx, 1, ids))
 		return len(s.wake) == 1
 	}
 
@@ -810,7 +810,7 @@ func TestScheduleIngest_OnlyEverMovesAFetchEarlier(t *testing.T) {
 	}
 
 	// A refresh asked for meanwhile is never pushed back.
-	mustNoErr(t, s.Refresh(ctx, f.ID))
+	mustNoErr(t, s.Refresh(ctx, 1, f.ID))
 	schedule(d)
 	if got := next(f.ID); !got.Equal(clock.Now()) {
 		t.Errorf("refreshed feed: next fetch %s, want now %s", got, clock.Now())
@@ -822,14 +822,14 @@ func TestScheduleIngest_OnlyEverMovesAFetchEarlier(t *testing.T) {
 	timedDigest(t, st, "Early", sixAM, store.DigestSources{FolderIDs: []int64{folder.ID}})
 	g := addFeed(t, st, "https://g.example/feed.xml", regular)
 	mustNoErr(t, st.MoveFeed(ctx, g.ID, folder.ID))
-	mustNoErr(t, s.ScheduleIngest(ctx, []int64{g.ID}))
+	mustNoErr(t, s.ScheduleIngest(ctx, 1, []int64{g.ID}))
 	if got := next(g.ID); !got.Equal(localTime(1, 6, 0)) {
 		t.Errorf("moved into the folder: next fetch %s, want %s", got.In(testZone), localTime(1, 6, 0))
 	}
 
 	// Feeds that no longer exist are skipped.
 	mustNoErr(t, st.DeleteFeed(ctx, g.ID))
-	mustNoErr(t, s.ScheduleIngest(ctx, []int64{g.ID, f.ID}))
+	mustNoErr(t, s.ScheduleIngest(ctx, 1, []int64{g.ID, f.ID}))
 }
 
 // TestScheduleIngest_LeavesAFailureBackoffAlone: a failing feed may be
@@ -853,7 +853,7 @@ func TestScheduleIngest_LeavesAFailureBackoffAlone(t *testing.T) {
 	ids, err := st.DigestFeedIDs(ctx, d.ID)
 	mustNoErr(t, err)
 	drainWake(s)
-	mustNoErr(t, s.ScheduleIngest(ctx, ids))
+	mustNoErr(t, s.ScheduleIngest(ctx, 1, ids))
 	if got := getFeed(t, st, f.ID).NextFetchAt; !got.Equal(want) || len(s.wake) != 0 {
 		t.Errorf("digest time set: next fetch %s (woke %v), want %s untouched", got.In(testZone), len(s.wake) != 0, want)
 	}
@@ -873,12 +873,12 @@ func TestReschedule_TheDigestTimeStaysAnUpperBound(t *testing.T) {
 
 	timedDigest(t, st, "Morning", sevenAM, store.DigestSources{FeedIDs: []int64{f.ID}})
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*config.DefaultPollInterval/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), localTime(1, 7, 0); !got.Equal(want) {
 		t.Errorf("longer interval: next fetch %s, want the digest time %s", got.In(testZone), want)
 	}
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(2*time.Hour/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got, want := next(), localTime(1, 6, 0); !got.Equal(want) {
 		t.Errorf("2h interval: next fetch %s, want last fetch + 2h = %s", got.In(testZone), want)
 	}
@@ -888,7 +888,7 @@ func TestReschedule_TheDigestTimeStaysAnUpperBound(t *testing.T) {
 	// again (see TestPoll_FailureBackoffIsCappedAtTheDigestTime).
 	backoff := localTime(2, 8, 0)
 	mustNoErr(t, st.RecordFetchError(ctx, f.ID, "HTTP 503", clock.Now(), backoff))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if got := next(); !got.Equal(backoff) {
 		t.Errorf("failing feed: next fetch %s, want its backoff %s kept", got.In(testZone), backoff.In(testZone))
 	}
@@ -915,7 +915,7 @@ func TestRun_DigestFeedsDueAtTheSameMinuteStayWithinFetchWorkers(t *testing.T) {
 	s.now, s.loc = clock.Now, testZone
 	ids, err := st.DigestFeedIDs(ctx, d.ID)
 	mustNoErr(t, err)
-	mustNoErr(t, s.ScheduleIngest(ctx, ids))
+	mustNoErr(t, s.ScheduleIngest(ctx, 1, ids))
 	startRun(t, s)
 
 	time.Sleep(100 * time.Millisecond)
@@ -948,7 +948,7 @@ func TestRun_TimedDigestWithoutFeedsMakesNoRequest(t *testing.T) {
 	fetcher := staticFetcher(nil, nil)
 	s := newTestScheduler(t, st, fetcher, config.DefaultFetchWorkers)
 	startRun(t, s)
-	mustNoErr(t, s.ScheduleIngest(context.Background(), nil))
+	mustNoErr(t, s.ScheduleIngest(context.Background(), 1, nil))
 	time.Sleep(200 * time.Millisecond)
 	if n := fetcher.CallCount(); n != 0 {
 		t.Fatalf("fetches = %d with no feeds, want 0", n)

@@ -140,6 +140,16 @@ func expired(m manualRefresh, now time.Time) bool {
 	return age < 0 || age > manualMarkTTL
 }
 
+// manualPending reports whether f has a mark waiting for its fetch: a click
+// asked for it, so the startup stagger must leave it due (see stagger).
+func (s *Scheduler) manualPending(f store.Feed) bool {
+	now := s.now()
+	s.manualMu.Lock()
+	defer s.manualMu.Unlock()
+	m, ok := s.manual[f.ID]
+	return ok && !m.taken && !expired(m, now) && sameFeed(m, f)
+}
+
 // sameFeed reports whether m was set for f.
 func sameFeed(m manualRefresh, f store.Feed) bool {
 	return m.createdAt.Equal(f.CreatedAt) && m.url == f.URL

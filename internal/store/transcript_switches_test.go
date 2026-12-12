@@ -178,7 +178,7 @@ func TestSetFeedTranscripts_ThawsThatSourceOnly(t *testing.T) {
 func TestRequestTranscript(t *testing.T) {
 	s := openTest(t)
 	ctx := t.Context()
-	f := mustCreateFeed(t, s, newFeed(channelFeed, KindYouTube), entriesNewestFirst("old", 1, t0), config.InitialUnread)
+	f := mustCreateFeed(t, s, newFeed(channelFeed, KindYouTube), entriesNewestFirst("old", 2, t0), config.InitialUnread)
 	pollNew(t, s, f.ID, true, entryAt("none", t0), entryAt("failed", t0), entryAt("pending", t0), entryAt("ok", t0))
 	id := func(guid string) int64 { return entryID(t, s, f.ID, guid) }
 	retryAt := t0.Add(2 * time.Hour)
@@ -193,7 +193,7 @@ func TestRequestTranscript(t *testing.T) {
 
 	at := t0.Add(time.Hour)
 	for _, guid := range []string{"old0", "none", "failed", "pending"} {
-		mustNoErr(t, s.RequestTranscript(ctx, id(guid), at))
+		mustNoErr(t, s.RequestTranscript(ctx, id(guid), at, 100))
 	}
 	for guid, want := range map[string]transcriptRow{
 		"old0":    {status: "pending", queuedAt: at.Unix(), dueAt: at.Unix(), updatedAt: at.Unix()},
@@ -211,24 +211,34 @@ func TestRequestTranscript(t *testing.T) {
 	if st, err := s.TranscriptStateOf(ctx, id("pending")); err != nil || st.Reason != ReasonError {
 		t.Errorf("state of a pending row = %+v, %v; want its reason kept", st, err)
 	}
-	if err := s.RequestTranscript(ctx, id("ok"), at); !errors.Is(err, ErrConflict) {
+	if err := s.RequestTranscript(ctx, id("ok"), at, 100); !errors.Is(err, ErrConflict) {
 		t.Errorf("RequestTranscript(ok) err = %v, want ErrConflict", err)
 	}
 	if got := rowOf(t, s, id("ok")); got.status != "ok" || got.text != "x" {
 		t.Errorf("fetched row changed: %+v", got)
 	}
-	if err := s.RequestTranscript(ctx, id("ok")+100, at); !errors.Is(err, ErrNotFound) {
+	if err := s.RequestTranscript(ctx, id("ok")+100, at, 100); !errors.Is(err, ErrNotFound) {
 		t.Errorf("RequestTranscript(unknown) err = %v, want ErrNotFound", err)
 	}
 	if n := countRows(t, s, "entry_transcripts", "entry_id = ?", id("ok")+100); n != 0 {
 		t.Errorf("a row was written for an unknown entry")
 	}
 
+	// Four are queued now: at a cap of four a fifth is refused and writes
+	// nothing, while one already queued can still be asked for again.
+	if err := s.RequestTranscript(ctx, id("old1"), at, 4); !errors.Is(err, ErrLimit) {
+		t.Errorf("RequestTranscript over the cap: err = %v, want ErrLimit", err)
+	}
+	if n := countRows(t, s, "entry_transcripts", "entry_id = ?", id("old1")); n != 0 {
+		t.Error("a refused request queued the video")
+	}
+	mustNoErr(t, s.RequestTranscript(ctx, id("old0"), at, 4))
+
 	// A refusal's pause delays a requested transcript like any other.
 	pausedUntil := at.Add(time.Hour)
 	mustNoErr(t, s.RecordTranscript(ctx, id("pending"), TranscriptResult{Outcome: TranscriptBlocked, RetryAt: pausedUntil,
 		Reason: ReasonRefused, Requested: true, At: at}))
-	mustNoErr(t, s.RequestTranscript(ctx, id("pending"), at))
+	mustNoErr(t, s.RequestTranscript(ctx, id("pending"), at, 100))
 	if j := next(t, s); !j.DueAt.Equal(pausedUntil) {
 		t.Errorf("next job due at %v, want the end of the pause %v", j.DueAt, pausedUntil)
 	}

@@ -1,7 +1,7 @@
 {{/* Left column: scopes, digests, tags, the Videos and Blogs sections (folders
      with their feeds of that kind, then the others), empty folders, the
-     new-folder and new-digest forms, and the global video transcript
-     switch. */}}
+     new-folder and new-digest forms, the user's video transcript switch,
+     and the signed-in user with the sign-out button. */}}
 {{define "sidebar"}}
 <aside class="sidebar">
   <div class="sidebar-head">
@@ -64,11 +64,21 @@
       <p class="form-error" id="err-new-digest" aria-live="polite"></p>
     </form>
     {{with .Transcripts}}{{template "transcripts-setting" .}}{{end}}
+    {{with .Account}}
+    <div class="account">
+      <span class="account-name">Signed in as <strong>{{.Username}}</strong></span>
+      <div class="account-links">
+        <a class="btn btn-quiet" href="/account">Account</a>
+        {{if .IsAdmin}}<a class="btn btn-quiet" href="/users">Users</a>{{end}}
+        <form method="post" action="/logout"><button class="btn btn-quiet" type="submit">Sign out</button></form>
+      </div>
+    </div>
+    {{end}}
   </div>
 </aside>
 {{end}}
 
-{{/* The global video transcript switch: a checkbox and Save, which works
+{{/* The account's own video transcript switch: a checkbox and Save, which works
      without JavaScript; htmx swaps the form for the answer. */}}
 {{define "transcripts-setting"}}
 <form class="setting-switch" id="transcripts-setting" method="post" action="/settings/transcripts" hx-post="/settings/transcripts" hx-target="this" hx-swap="outerHTML">

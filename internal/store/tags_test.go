@@ -7,7 +7,7 @@ import (
 )
 
 // tagFixture returns a store with one feed of n entries and their ids.
-func tagFixture(t *testing.T, n int) (*SQLite, []int64) {
+func tagFixture(t *testing.T, n int) (*testDB, []int64) {
 	t.Helper()
 	s := openTest(t)
 	f := mustCreateFeed(t, s, newFeed("https://a.example", KindRSS), entriesNewestFirst("e", n, t0), n)

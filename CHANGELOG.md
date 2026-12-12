@@ -10,6 +10,50 @@ releases are feature-complete candidates for 1.0.0 that only get fixes.
 
 ## [Unreleased]
 
+Accounts. **Upgrading:** after the restart, open the setup link printed in
+the log (once) to create the administrator account; everything already
+stored becomes its data. Migration 0008 gives every row an owner.
+
+### Added
+
+- Sign-in for every page, with server-side sessions and argon2id
+  passwords. The first account (the administrator) is created from a
+  one-time setup link printed to the log at startup.
+- Multiple users, each with their own sources, folders, tags, digests, read
+  state and transcript switch. The administrator invites people with
+  single-use links from the new Users page, and can delete accounts.
+- `FR_SIGNUP` (`invite`, `closed` or `open`) chooses who can create an
+  account.
+- `FR_FETCH_PRIVATE` (`allow` or `deny`) controls fetching addresses that
+  are not on the public internet. Unset, they are refused only with
+  `FR_SIGNUP=open`.
+- An Account page to change your password; this signs out your other
+  sessions.
+- `feedreader -reset-admin` resets a forgotten administrator password and
+  keeps its data.
+- Per-account limits: 500 sources, 200 folders, 1000 tags, 50 digests, 100
+  transcripts waiting; 50 accounts. Refreshes and add-flow checks are paced
+  per account.
+
+### Changed
+
+- The transcript switch at the bottom of the sidebar is now each user's
+  own. `FR_TRANSCRIPTS` and `FR_YOUTUBE_FALLBACK` stay server-wide.
+
+### Security
+
+- Query values in feed URLs are hidden in logs and error messages, like the
+  userinfo already was.
+- A source's last error is a plain sentence saying what kind of failure it
+  was, never the underlying error text or the addresses the server dialled
+  or resolved.
+- Wrong passwords slow down sign-in for that username (up to 3 seconds per
+  attempt, one attempt at a time) instead of locking it out; "busy"
+  answers carry `Retry-After`.
+
+- Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052 in `net/http`.
+
 ## [1.0.0-beta.1] - 2026-11-06
 
 First beta: feature-complete for 1.0.0, which follows once it has run in

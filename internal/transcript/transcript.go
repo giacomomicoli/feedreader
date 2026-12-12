@@ -32,6 +32,7 @@ import (
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/fetch"
 	"github.com/giacomomicoli/feedreader/internal/innertube"
+	"github.com/giacomomicoli/feedreader/internal/safeurl"
 )
 
 // Fetcher is the subset of *fetch.Client the package needs.
@@ -184,7 +185,10 @@ func requestError(ctx context.Context, step, rawURL, endpoint string, err error)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	e := &fetchError{step: step, msg: strings.ReplaceAll(err.Error(), rawURL, endpoint), err: err}
+	// The fetcher names the URL as written or as safeurl renders it.
+	msg := strings.ReplaceAll(err.Error(), rawURL, endpoint)
+	msg = strings.ReplaceAll(msg, safeurl.String(rawURL), endpoint)
+	e := &fetchError{step: step, msg: msg, err: err}
 	if errors.Is(err, fetch.ErrTooLarge) {
 		e.kind = ErrTooLarge
 	}

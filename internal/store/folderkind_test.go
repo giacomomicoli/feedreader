@@ -16,7 +16,7 @@ func mixedFolderFixture(t *testing.T) *gridFixture {
 }
 
 // listedGUIDs lists q's entries by GUID, sorted.
-func listedGUIDs(t *testing.T, s *SQLite, q ListQuery) string {
+func listedGUIDs(t *testing.T, s *testDB, q ListQuery) string {
 	t.Helper()
 	return strings.Join(sortedGUIDs(listAll(t, s, q)), " ")
 }

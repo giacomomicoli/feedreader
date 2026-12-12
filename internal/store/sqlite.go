@@ -34,6 +34,21 @@ type SQLite struct {
 
 var _ Store = (*SQLite)(nil)
 
+// userDB is the UserStore of one user (SQLite.ForUser). Each of its queries
+// names the user: rows of other users are neither read nor written.
+type userDB struct {
+	*SQLite
+	uid int64
+}
+
+var _ UserStore = (*userDB)(nil)
+
+// ForUser returns the store of the user's data.
+func (s *SQLite) ForUser(userID int64) UserStore { return &userDB{SQLite: s, uid: userID} }
+
+// UserID returns the user whose data this is.
+func (s *userDB) UserID() int64 { return s.uid }
+
 // busyTimeoutMS is how long a connection waits for a lock held by another
 // writer before giving up with SQLITE_BUSY.
 const busyTimeoutMS = 10000
@@ -173,8 +188,9 @@ type rowScanner interface {
 
 // classify maps driver errors to the package sentinels while keeping the
 // original error in the chain: unique and primary-key violations become
-// ErrConflict, foreign-key violations (a referenced row is missing) and
-// sql.ErrNoRows become ErrNotFound. Other errors are returned unchanged.
+// ErrConflict; foreign-key violations (a referenced row is missing), the
+// ownership triggers of 0008 (a referenced row belongs to another user, so
+// for this user it does not exist) and sql.ErrNoRows become ErrNotFound. Other errors are returned unchanged.
 func classify(err error) error {
 	if err == nil {
 		return nil
@@ -187,7 +203,7 @@ func classify(err error) error {
 		switch se.Code() {
 		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 			return fmt.Errorf("%w: %w", ErrConflict, err)
-		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, sqlite3.SQLITE_CONSTRAINT_TRIGGER:
 			return fmt.Errorf("%w: %w", ErrNotFound, err)
 		}
 	}

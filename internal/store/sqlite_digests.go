@@ -5,10 +5,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/giacomomicoli/feedreader/internal/config"
 )
 
 // digestCols is the column list scanDigest expects, in order.
@@ -35,8 +38,8 @@ const digestOrder = ` ORDER BY position, name_key, id`
 
 // ListDigests returns all digests ordered by position, then name
 // (case-insensitive).
-func (s *SQLite) ListDigests(ctx context.Context) ([]Digest, error) {
-	out, err := queryDigests(ctx, s.db, `SELECT `+digestCols+` FROM digests`+digestOrder)
+func (s *userDB) ListDigests(ctx context.Context) ([]Digest, error) {
+	out, err := queryDigests(ctx, s.db, `SELECT `+digestCols+` FROM digests WHERE user_id = ?`+digestOrder, s.uid)
 	if err != nil {
 		return nil, fmt.Errorf("store: list digests: %w", err)
 	}
@@ -45,9 +48,9 @@ func (s *SQLite) ListDigests(ctx context.Context) ([]Digest, error) {
 
 // DigestsNamingFolder returns the digests that name the folder, ordered as
 // ListDigests: those that deleting it removes it from.
-func (s *SQLite) DigestsNamingFolder(ctx context.Context, id int64) ([]Digest, error) {
+func (s *userDB) DigestsNamingFolder(ctx context.Context, id int64) ([]Digest, error) {
 	out, err := queryDigests(ctx, s.db, `SELECT `+digestCols+` FROM digests
-		WHERE id IN (SELECT digest_id FROM digest_folders WHERE folder_id = ?)`+digestOrder, id)
+		WHERE user_id = ? AND id IN (SELECT digest_id FROM digest_folders WHERE folder_id = ?)`+digestOrder, s.uid, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: digests of folder %d: %w", id, err)
 	}
@@ -56,9 +59,9 @@ func (s *SQLite) DigestsNamingFolder(ctx context.Context, id int64) ([]Digest, e
 
 // DigestsNamingTag returns the digests that name the tag, ordered as
 // ListDigests: those that deleting it removes it from.
-func (s *SQLite) DigestsNamingTag(ctx context.Context, id int64) ([]Digest, error) {
+func (s *userDB) DigestsNamingTag(ctx context.Context, id int64) ([]Digest, error) {
 	out, err := queryDigests(ctx, s.db, `SELECT `+digestCols+` FROM digests
-		WHERE id IN (SELECT digest_id FROM digest_tags WHERE tag_id = ?)`+digestOrder, id)
+		WHERE user_id = ? AND id IN (SELECT digest_id FROM digest_tags WHERE tag_id = ?)`+digestOrder, s.uid, id)
 	if err != nil {
 		return nil, fmt.Errorf("store: digests of tag %d: %w", id, err)
 	}
@@ -84,8 +87,8 @@ func queryDigests(ctx context.Context, q queryer, query string, args ...any) ([]
 }
 
 // GetDigest returns one digest.
-func (s *SQLite) GetDigest(ctx context.Context, id int64) (Digest, error) {
-	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests WHERE id = ?`, id))
+func (s *userDB) GetDigest(ctx context.Context, id int64) (Digest, error) {
+	d, err := scanDigest(s.db.QueryRowContext(ctx, `SELECT `+digestCols+` FROM digests WHERE id = ? AND user_id = ?`, id, s.uid))
 	if err != nil {
 		return Digest{}, fmt.Errorf("store: get digest %d: %w", id, classify(err))
 	}
@@ -95,15 +98,19 @@ func (s *SQLite) GetDigest(ctx context.Context, id int64) (Digest, error) {
 // CreateDigest appends a digest after the existing ones, without sources or
 // ingestion time. The name is trimmed; it returns ErrConflict if the name is
 // taken (case-insensitive, see foldName) and ErrInvalid if it is empty.
-func (s *SQLite) CreateDigest(ctx context.Context, name string) (Digest, error) {
+func (s *userDB) CreateDigest(ctx context.Context, name string) (Digest, error) {
 	name, err := cleanName("digest", name)
 	if err != nil {
 		return Digest{}, fmt.Errorf("store: create digest: %w", err)
 	}
 	d, err := scanDigest(s.db.QueryRowContext(ctx,
-		`INSERT INTO digests (name, name_key, position, created_at)
-		 VALUES (?, ?, COALESCE((SELECT MAX(position) FROM digests), -1) + 1, ?)
-		 RETURNING `+digestCols, name, foldName(name), s.now().Unix()))
+		`INSERT INTO digests (user_id, name, name_key, position, created_at)
+		 SELECT ?1, ?2, ?3, COALESCE((SELECT MAX(position) FROM digests WHERE user_id = ?1), -1) + 1, ?4
+		 WHERE (SELECT count(*) FROM digests WHERE user_id = ?1) < ?5
+		 RETURNING `+digestCols, s.uid, name, foldName(name), s.now().Unix(), config.MaxDigestsPerUser))
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ErrNotFound) {
+		err = ErrLimit // no row inserted: the user is at the cap
+	}
 	if err != nil {
 		return Digest{}, fmt.Errorf("store: create digest %q: %w", name, classify(err))
 	}
@@ -114,13 +121,13 @@ func (s *SQLite) CreateDigest(ctx context.Context, name string) (Digest, error) 
 // if the name is taken (case-insensitive, see foldName), ErrNotFound if the
 // digest does not exist and ErrInvalid if the name is empty. Changing only
 // the case of the current name is allowed.
-func (s *SQLite) RenameDigest(ctx context.Context, id int64, name string) error {
+func (s *userDB) RenameDigest(ctx context.Context, id int64, name string) error {
 	name, err := cleanName("digest", name)
 	if err != nil {
 		return fmt.Errorf("store: rename digest %d: %w", id, err)
 	}
 	if err := execOne(ctx, s.db, "digest", id,
-		`UPDATE digests SET name = ?, name_key = ? WHERE id = ?`, name, foldName(name), id); err != nil {
+		`UPDATE digests SET name = ?, name_key = ? WHERE id = ? AND user_id = ?`, name, foldName(name), id, s.uid); err != nil {
 		return fmt.Errorf("store: rename digest %d to %q: %w", id, name, err)
 	}
 	return nil
@@ -128,7 +135,7 @@ func (s *SQLite) RenameDigest(ctx context.Context, id int64, name string) error 
 
 // SetDigestIngest sets (on) or clears (!on) the digest's daily ingestion
 // time, a minute of the day from 0 to MinutesPerDay-1.
-func (s *SQLite) SetDigestIngest(ctx context.Context, id int64, minute int, on bool) error {
+func (s *userDB) SetDigestIngest(ctx context.Context, id int64, minute int, on bool) error {
 	var v any
 	if on {
 		if minute < 0 || minute >= MinutesPerDay {
@@ -136,7 +143,7 @@ func (s *SQLite) SetDigestIngest(ctx context.Context, id int64, minute int, on b
 		}
 		v = minute
 	}
-	if err := execOne(ctx, s.db, "digest", id, `UPDATE digests SET ingest_minute = ? WHERE id = ?`, v, id); err != nil {
+	if err := execOne(ctx, s.db, "digest", id, `UPDATE digests SET ingest_minute = ? WHERE id = ? AND user_id = ?`, v, id, s.uid); err != nil {
 		return fmt.Errorf("store: set ingestion time of digest: %w", err)
 	}
 	return nil
@@ -144,8 +151,8 @@ func (s *SQLite) SetDigestIngest(ctx context.Context, id int64, minute int, on b
 
 // DeleteDigest removes the digest; its memberships go with it (ON DELETE
 // CASCADE). Feeds, folders, tags and entries are kept.
-func (s *SQLite) DeleteDigest(ctx context.Context, id int64) error {
-	if err := execOne(ctx, s.db, "digest", id, `DELETE FROM digests WHERE id = ?`, id); err != nil {
+func (s *userDB) DeleteDigest(ctx context.Context, id int64) error {
+	if err := execOne(ctx, s.db, "digest", id, `DELETE FROM digests WHERE id = ? AND user_id = ?`, id, s.uid); err != nil {
 		return fmt.Errorf("store: delete digest: %w", err)
 	}
 	return nil
@@ -176,10 +183,10 @@ func (src *DigestSources) lists() [len(digestMembers)]*[]int64 {
 
 // DigestSources returns the folders, feeds and tags the digest names, each
 // sorted by id. It returns ErrNotFound if the digest does not exist.
-func (s *SQLite) DigestSources(ctx context.Context, id int64) (DigestSources, error) {
+func (s *userDB) DigestSources(ctx context.Context, id int64) (DigestSources, error) {
 	var src DigestSources
 	err := s.inReadTx(ctx, func(tx *sql.Tx) error {
-		if err := digestExists(ctx, tx, id); err != nil {
+		if err := digestExists(ctx, tx, id, s.uid); err != nil {
 			return err
 		}
 		lists := src.lists()
@@ -205,10 +212,10 @@ func (s *SQLite) DigestSources(ctx context.Context, id int64) (DigestSources, er
 // and anything else about the sources (titles, counts), does not matter.
 //
 // The form posts it back with the ids picked, and SetDigestSources refuses
-// the save when the sources it would offer now have another fingerprint:
-// feed, folder and tag ids are reused once the highest one is deleted, so a
-// form left open while a source is deleted and another one created would
-// otherwise attach the new source in place of the one it showed.
+// the save when the sources it would offer now have another fingerprint: a
+// form left open while a source is deleted and another one created offers
+// what is no longer there. (Ids are never reused since 0008; the
+// fingerprint predates that and still catches the stale form.)
 func SourcesFingerprint(folders []Folder, feeds []Feed, tags []Tag) string {
 	items := make([]string, 0, len(folders)+len(feeds)+len(tags))
 	add := func(kind string, id int64, identity string) {
@@ -229,8 +236,8 @@ func SourcesFingerprint(folders []Folder, feeds []Feed, tags []Tag) string {
 }
 
 // currentSourcesFingerprint is the SourcesFingerprint of every folder, feed
-// and tag in the database, as a settings form rendered now offers them.
-func currentSourcesFingerprint(ctx context.Context, q queryer) (string, error) {
+// and tag of user uid, as a settings form rendered now offers them.
+func currentSourcesFingerprint(ctx context.Context, q queryer, uid int64) (string, error) {
 	var (
 		folders []Folder
 		feeds   []Feed
@@ -240,11 +247,11 @@ func currentSourcesFingerprint(ctx context.Context, q queryer) (string, error) {
 		query string
 		add   func(id int64, identity string)
 	}{
-		{`SELECT id, name FROM folders`, func(id int64, name string) { folders = append(folders, Folder{ID: id, Name: name}) }},
-		{`SELECT id, url FROM feeds`, func(id int64, url string) { feeds = append(feeds, Feed{ID: id, URL: url}) }},
-		{`SELECT id, name FROM tags`, func(id int64, name string) { tags = append(tags, Tag{ID: id, Name: name}) }},
+		{`SELECT id, name FROM folders WHERE user_id = ?`, func(id int64, name string) { folders = append(folders, Folder{ID: id, Name: name}) }},
+		{`SELECT id, url FROM feeds WHERE user_id = ?`, func(id int64, url string) { feeds = append(feeds, Feed{ID: id, URL: url}) }},
+		{`SELECT id, name FROM tags WHERE user_id = ?`, func(id int64, name string) { tags = append(tags, Tag{ID: id, Name: name}) }},
 	} {
-		if err := scanIdentities(ctx, q, list.query, list.add); err != nil {
+		if err := scanIdentities(ctx, q, list.query, uid, list.add); err != nil {
 			return "", err
 		}
 	}
@@ -253,8 +260,8 @@ func currentSourcesFingerprint(ctx context.Context, q queryer) (string, error) {
 
 // scanIdentities runs query, which selects an id and a text column, and
 // passes each row to add.
-func scanIdentities(ctx context.Context, q queryer, query string, add func(id int64, identity string)) error {
-	rows, err := q.QueryContext(ctx, query)
+func scanIdentities(ctx context.Context, q queryer, query string, uid int64, add func(id int64, identity string)) error {
+	rows, err := q.QueryContext(ctx, query, uid)
 	if err != nil {
 		return err
 	}
@@ -279,7 +286,7 @@ func scanIdentities(ctx context.Context, q queryer, query string, add func(id in
 // non-positive id or more than MaxDigestSources sources, and ErrNotFound when
 // the digest or one of the sources does not exist. Nothing is changed on
 // any error.
-func (s *SQLite) SetDigestSources(ctx context.Context, id int64, src DigestSources, offered string) error {
+func (s *userDB) SetDigestSources(ctx context.Context, id int64, src DigestSources, offered string) error {
 	var clean DigestSources
 	total := 0
 	in, out := src.lists(), clean.lists()
@@ -298,12 +305,12 @@ func (s *SQLite) SetDigestSources(ctx context.Context, id int64, src DigestSourc
 			id, total, MaxDigestSources, ErrInvalid)
 	}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := digestExists(ctx, tx, id); err != nil {
+		if err := digestExists(ctx, tx, id, s.uid); err != nil {
 			return err
 		}
 		// In the write transaction, so no source can be deleted and its id
 		// reused between this check and the inserts.
-		current, err := currentSourcesFingerprint(ctx, tx)
+		current, err := currentSourcesFingerprint(ctx, tx, s.uid)
 		if err != nil {
 			return fmt.Errorf("sources offered: %w", err)
 		}
@@ -349,10 +356,10 @@ func insertMembers(ctx context.Context, tx *sql.Tx, insert string, digestID int6
 // DigestFeedIDs returns, sorted, the feeds the digest names and the feeds in
 // the folders it names: those its ingestion time fetches. It returns
 // ErrNotFound if the digest does not exist.
-func (s *SQLite) DigestFeedIDs(ctx context.Context, id int64) ([]int64, error) {
+func (s *userDB) DigestFeedIDs(ctx context.Context, id int64) ([]int64, error) {
 	var out []int64
 	err := s.inReadTx(ctx, func(tx *sql.Tx) error {
-		if err := digestExists(ctx, tx, id); err != nil {
+		if err := digestExists(ctx, tx, id, s.uid); err != nil {
 			return err
 		}
 		var err error
@@ -397,10 +404,11 @@ func (s *SQLite) IngestMinutes(ctx context.Context, feedID, folderID int64) ([]i
 	return out, nil
 }
 
-// digestExists returns ErrNotFound unless the digest exists.
-func digestExists(ctx context.Context, q queryer, id int64) error {
+// digestExists returns ErrNotFound unless the digest exists and belongs to
+// user uid.
+func digestExists(ctx context.Context, q queryer, id, uid int64) error {
 	var one int
-	if err := q.QueryRowContext(ctx, `SELECT 1 FROM digests WHERE id = ?`, id).Scan(&one); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT 1 FROM digests WHERE id = ? AND user_id = ?`, id, uid).Scan(&one); err != nil {
 		return fmt.Errorf("digest %d: %w", id, classify(err))
 	}
 	return nil
@@ -458,7 +466,7 @@ const digestFilter = `(e.feed_id IN (SELECT feed_id FROM digest_feeds WHERE dige
 // the planner from walking entries_pub for the order instead. The cost grows
 // with the digest's feeds times the page size, plus its tagged entries (as
 // the tag scope reads them), not with the library.
-func digestListSQL(q ListQuery) (string, []any) {
+func digestListSQL(q ListQuery, uid int64) (string, []any) {
 	var feedCond, tagCond string
 	var after []any
 	if q.UnreadOnly && !q.Scope.IgnoresReadFilter() {
@@ -484,13 +492,13 @@ func digestListSQL(q ListQuery) (string, []any) {
 		SELECT t.id FROM digest_tags dt CROSS JOIN entry_tags et ON et.tag_id = dt.tag_id
 			CROSS JOIN entries t ON t.id = et.entry_id
 		WHERE dt.digest_id = ?` + tagCond + `
-	)
+	) AND f.user_id = ?
 	ORDER BY +e.published_at DESC, +e.id DESC LIMIT ?`
 	id, n := q.Scope.ID, q.Limit+1
 	args := append([]any{id, id}, after...)
 	args = append(args, n, id)
 	args = append(args, after...)
-	return query, append(args, n)
+	return query, append(args, uid, n)
 }
 
 // digestUnreadSQL selects one row (digest id, unread entry id) per digest and
@@ -507,14 +515,22 @@ func digestListSQL(q ListQuery) (string, []any) {
 // no statistics; that would read the whole library after every action.
 const digestUnreadSQL = `SELECT dfe.digest_id, e.id FROM digest_feeds dfe
 		CROSS JOIN entries e ON e.feed_id = dfe.feed_id AND e.is_read = 0
+		WHERE dfe.digest_id IN (` + userDigestsSQL + `)
 	UNION
 	SELECT dfo.digest_id, e.id FROM digest_folders dfo
 		CROSS JOIN feeds ff ON ff.folder_id = dfo.folder_id
 		CROSS JOIN entries e ON e.feed_id = ff.id AND e.is_read = 0
+		WHERE dfo.digest_id IN (` + userDigestsSQL + `)
 	UNION
 	SELECT dt.digest_id, e.id FROM digest_tags dt
 		CROSS JOIN entry_tags et ON et.tag_id = dt.tag_id
-		CROSS JOIN entries e ON e.id = et.entry_id AND e.is_read = 0`
+		CROSS JOIN entries e ON e.id = et.entry_id AND e.is_read = 0
+		WHERE dt.digest_id IN (` + userDigestsSQL + `)`
+
+// userDigestsSQL selects the ids of the digests of user ?1. Memberships
+// only ever link a digest to its own user's sources (0008), so narrowing the
+// digests is enough.
+const userDigestsSQL = `SELECT id FROM digests WHERE user_id = ?1`
 
 // inReadTx runs fn, which only reads, in a deferred transaction, so that
 // its queries see one snapshot without taking the write lock (the driver

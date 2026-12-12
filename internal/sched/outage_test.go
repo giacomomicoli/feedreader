@@ -97,7 +97,7 @@ func TestCappedFailure_OnlyYouTubeFeedEndpointErrors(t *testing.T) {
 
 // pollAtEachDue polls f at each of its stored next fetches, answering with
 // errs in turn, and returns the delays it was scheduled with.
-func pollAtEachDue(t *testing.T, st store.Store, clock *testClock, s *Scheduler, fetcher *fakeFetcher, id int64, errs ...error) []time.Duration {
+func pollAtEachDue(t *testing.T, st testStore, clock *testClock, s *Scheduler, fetcher *fakeFetcher, id int64, errs ...error) []time.Duration {
 	t.Helper()
 	var out []time.Duration
 	for _, err := range errs {
@@ -199,7 +199,7 @@ func TestPoll_YouTubePerFeedIntervalIsTheCap(t *testing.T) {
 
 // manualPoll polls f as a refresh asked before it, whose next fetch was then
 // prevNext, would.
-func manualPoll(t *testing.T, s *Scheduler, st store.Store, id int64, prevNext time.Time) time.Time {
+func manualPoll(t *testing.T, s *Scheduler, st testStore, id int64, prevNext time.Time) time.Time {
 	t.Helper()
 	f := getFeed(t, st, id)
 	return s.pollWith(t.Context(), f, &manualRefresh{prevNext: prevNext})
@@ -330,7 +330,7 @@ func TestReschedule_KeepsTheRetryAfterOfAFailedManualFetch(t *testing.T) {
 		t.Fatalf("after a rate-limited refresh: %+v", got)
 	}
 	mustNoErr(t, st.SetFeedInterval(ctx, f.ID, int(config.MinPollInterval/time.Second)))
-	mustNoErr(t, s.Reschedule(ctx, f.ID))
+	mustNoErr(t, s.Reschedule(ctx, 1, f.ID))
 	if next := getFeed(t, st, f.ID).NextFetchAt; !next.Equal(got.NextFetchAt) {
 		t.Errorf("Reschedule moved the next fetch from %s to %s, inside the Retry-After", got.NextFetchAt, next)
 	}
@@ -344,8 +344,8 @@ func TestRefresh_MarksTheNextPollOfTheFeedAsManualOnce(t *testing.T) {
 	f := addFeed(t, st, feedURL, prev)
 	clock := newClock(t0)
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), clock)
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
-	mustNoErr(t, s.Refresh(t.Context(), f.ID)) // the first click's schedule is kept
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID)) // the first click's schedule is kept
 	m := s.takeManual(getFeed(t, st, f.ID))
 	if m == nil || !m.prevNext.Equal(prev) {
 		t.Fatalf("mark = %+v, want one with the next fetch before the clicks %s", m, prev)
@@ -364,12 +364,12 @@ func TestManualMark_ReArmedDuringItsFetchKeepsTheFirstSchedule(t *testing.T) {
 	prev := t0.Add(time.Hour)
 	f := addFeed(t, st, feedURL, prev)
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), newClock(t0))
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	if m := s.takeManual(getFeed(t, st, f.ID)); m == nil || !m.prevNext.Equal(prev) {
 		t.Fatalf("first take = %+v", m)
 	}
-	mustNoErr(t, s.Refresh(t.Context(), f.ID)) // during the fetch
-	s.finishManual(f.ID)                       // the first fetch is done
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID)) // during the fetch
+	s.finishManual(f.ID)                          // the first fetch is done
 	m := s.takeManual(getFeed(t, st, f.ID))
 	if m == nil || !m.prevNext.Equal(prev) {
 		t.Fatalf("re-armed take = %+v, want the schedule from before the first click %s", m, prev)
@@ -414,7 +414,7 @@ func TestRefreshAll_MarksEveryFeed(t *testing.T) {
 	a := addFeed(t, st, "https://a.example/feed", t0.Add(time.Hour))
 	b := addFeedOfKind(t, st, store.KindYouTube, ytFeedURL, t0.Add(2*time.Hour))
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), newClock(t0))
-	mustNoErr(t, s.RefreshAll(t.Context()))
+	mustNoErr(t, s.RefreshAll(t.Context(), 1))
 	for _, f := range []store.Feed{a, b} {
 		if m := s.takeManual(getFeed(t, st, f.ID)); m == nil || !m.prevNext.Equal(f.NextFetchAt) {
 			t.Errorf("feed %d mark = %+v, want prevNext %s", f.ID, m, f.NextFetchAt)
@@ -428,21 +428,21 @@ func TestTakeManual_RefusesMarksOfAnotherSubscriptionOrTooOld(t *testing.T) {
 	clock := newClock(t0)
 	s := newClockedScheduler(t, st, staticFetcher(nil, nil), clock)
 
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	other := getFeed(t, st, f.ID)
 	other.URL = "https://other.example/feed" // a new subscription given the same id
 	if m := s.takeManual(other); m != nil {
 		t.Errorf("mark of feed %d taken by another subscription: %+v", f.ID, m)
 	}
 
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	clock.Advance(manualMarkTTL + time.Second)
 	if m := s.takeManual(getFeed(t, st, f.ID)); m != nil {
 		t.Errorf("stale mark taken: %+v", m)
 	}
 
 	// A failed refresh leaves no mark.
-	if err := s.Refresh(t.Context(), f.ID+100); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Refresh(t.Context(), 1, f.ID+100); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 	if n := s.manualCount(); n != 0 {
@@ -461,7 +461,7 @@ func TestRun_RefreshedFailureDoesNotCount(t *testing.T) {
 	s := newTestScheduler(t, st, fetcher, config.DefaultFetchWorkers)
 	startRun(t, s)
 
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	waitFor(t, "the refreshed fetch to be stored", func() bool {
 		return strings.Contains(getFeed(t, st, f.ID).LastError, "404")
 	})
@@ -504,12 +504,12 @@ func TestRun_SecondClickDuringAManualFetchKeepsTheScheduleFromBeforeTheClicks(t 
 	s := newTestScheduler(t, st, fetcher, config.DefaultFetchWorkers)
 	startRun(t, s)
 
-	mustNoErr(t, s.Refresh(t.Context(), f.ID)) // first click
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID)) // first click
 	<-started
 	// Stored times have one-second precision: a click within the second the
 	// fetch started in would be absorbed by it.
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-	mustNoErr(t, s.Refresh(t.Context(), f.ID)) // second click, the first fetch in flight
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID)) // second click, the first fetch in flight
 	close(gate)
 	waitFor(t, "two fetches", func() bool { return fetcher.CallCount() == 2 })
 	waitFor(t, "both outcomes to be stored", func() bool {
@@ -550,7 +550,7 @@ func TestRun_RefreshDuringAFetchMakesTheNextFetchManual(t *testing.T) {
 	// Stored times have one-second precision: a refresh within the second
 	// the fetch started in would be absorbed by it.
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-	mustNoErr(t, s.Refresh(t.Context(), f.ID))
+	mustNoErr(t, s.Refresh(t.Context(), 1, f.ID))
 	close(gate)
 	waitFor(t, "the refreshed fetch", func() bool { return fetcher.CallCount() == 2 })
 	waitFor(t, "both outcomes to be stored", func() bool {

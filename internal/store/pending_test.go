@@ -263,7 +263,7 @@ func TestMigrate_FromV5AddsInitialPendingAndKeepsEverything(t *testing.T) {
 	if v := userVersion(t, db); v < 6 {
 		t.Fatalf("user_version = %d, want at least 6", v)
 	}
-	s := &SQLite{db: db, now: func() time.Time { return t0 }}
+	s := asUser1(&SQLite{db: db, now: func() time.Time { return t0 }})
 	ctx := t.Context()
 
 	var rows [6]int

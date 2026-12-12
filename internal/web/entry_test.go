@@ -273,7 +273,7 @@ func TestCardDetailsButtonOpensTheEntryDrawer(t *testing.T) {
 		"white-space: pre-line;", ".tab[aria-selected=\"true\"]")
 }
 
-// transcriptsOn turns the global transcript setting on.
+// transcriptsOn turns the test user's transcript setting on.
 func (e *testEnv) transcriptsOn() {
 	e.t.Helper()
 	if err := e.st.SetTranscriptsSetting(context.Background(), true, time.Now()); err != nil {
@@ -282,7 +282,7 @@ func (e *testEnv) transcriptsOn() {
 }
 
 // polledVideo stores a video found by a poll of a YouTube feed, with its
-// transcript queued (the global setting turned on), records r for it unless
+// transcript queued (the user's setting turned on), records r for it unless
 // r is empty (still queued), and returns the entry id.
 func (e *testEnv) polledVideo(r store.TranscriptResult) int64 {
 	e.t.Helper()

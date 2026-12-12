@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/fetch"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
@@ -25,11 +27,17 @@ import (
 // waitTimeout bounds every wait for background work (scheduler fetches).
 const waitTimeout = 10 * time.Second
 
+// appStore is the system store plus user 1's view of it.
+type appStore struct {
+	*store.SQLite
+	store.UserStore
+}
+
 // app is the real application stack, wired as in cmd/feedreader, with the
 // scheduler running and the web handler behind an httptest server.
 type app struct {
 	t   *testing.T
-	st  *store.SQLite
+	st  appStore
 	srv *httptest.Server
 	hc  *http.Client
 }
@@ -49,12 +57,17 @@ func startApp(t *testing.T) *app {
 	}
 	fetcher := fetch.New(cfg)
 	scheduler := sched.New(st, fetcher, cfg, log.With("component", "sched"))
+	setupToken, setupDigest, err := auth.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
 	handler, err := web.New(web.Deps{
-		Config:   cfg,
-		Store:    st,
-		Sched:    scheduler,
-		Resolver: resolve.New(scheduler.ResolveFetcher()),
-		Log:      log.With("component", "web"),
+		Config:     cfg,
+		Store:      st,
+		SetupToken: setupDigest,
+		Sched:      scheduler,
+		Resolver:   resolve.New(scheduler.ResolveFetcher()),
+		Log:        log.With("component", "web"),
 	})
 	if err != nil {
 		_ = st.Close()
@@ -81,16 +94,29 @@ func startApp(t *testing.T) *app {
 		}
 	})
 
-	return &app{
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{
 		t:   t,
-		st:  st,
+		st:  appStore{SQLite: st, UserStore: st.ForUser(1)},
 		srv: srv,
 		hc: &http.Client{
 			Timeout: waitTimeout,
+			Jar:     jar,
 			// Redirects are part of what is being tested.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+	// Create the administrator through the setup link, as the person who
+	// started the server does; the session cookie stays in the jar.
+	a.visit(t, "/").expect(t, http.StatusSeeOther)
+	p := a.do(t, http.MethodPost, "/setup", url.Values{"token": {setupToken}, "username": {"owner"},
+		"password": {"a long enough password"}, "password2": {"a long enough password"}}, requestOpts{})
+	p.expect(t, http.StatusSeeOther)
+	a.visit(t, "/").expect(t, http.StatusOK)
+	return a
 }
 
 // page is a response from the app, with its HTML parsed.

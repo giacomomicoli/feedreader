@@ -1,9 +1,18 @@
-// Command feedreader runs the single-user feed reader: the HTTP UI and the
-// polling scheduler, sharing one SQLite database.
+// Command feedreader runs the feed reader: the HTTP UI and the polling
+// scheduler, sharing one SQLite database.
 //
 // Usage:
 //
-//	feedreader [-config <file>] [-version]
+//	feedreader [-config <file>] [-version] [-reset-admin]
+//
+// While no account exists (a new database, or one from before accounts),
+// each start prints a one-time setup link to stderr, whatever the log
+// level: whoever opens it creates the administrator account, which owns
+// everything already stored. -reset-admin is the way back in after a
+// forgotten administrator password: it clears that account's username and
+// password and signs it out everywhere, keeping all its data, so that the
+// next start prints a setup link again. It needs the server stopped and
+// access to its data directory, which is the trust root anyway.
 //
 // Configuration comes from FR_* environment variables, optionally preceded by
 // KEY=VALUE lines in the -config file; the environment wins. See .env.example.
@@ -38,6 +47,7 @@ import (
 	// zone silently falls back to UTC.
 	_ "time/tzdata"
 
+	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/fetch"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
@@ -89,6 +99,7 @@ func (e usageError) Unwrap() error { return e.err }
 type options struct {
 	configFile  string
 	showVersion bool
+	resetAdmin  bool
 }
 
 func main() {
@@ -128,9 +139,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
+	if opts.resetAdmin {
+		return resetAdmin(ctx, cfg, stdout)
+	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log)
-	return serve(ctx, cfg, log)
+	return serve(ctx, cfg, log, stderr)
 }
 
 // parseFlags parses the command line. -h yields flag.ErrHelp; anything
@@ -141,9 +155,11 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&opts.configFile, "config", "", "read `file` (KEY=VALUE lines) before the FR_* environment variables")
 	fs.BoolVar(&opts.showVersion, "version", false, "print the version and exit")
+	fs.BoolVar(&opts.resetAdmin, "reset-admin", false,
+		"clear the administrator's username and password, keeping its data, and exit (stop the server first)")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: %s [-config <file>] [-version]\n\n", config.AppName)
-		fmt.Fprintf(fs.Output(), "Self-hosted single-user feed reader. Settings come from FR_* environment\n")
+		fmt.Fprintf(fs.Output(), "Usage: %s [-config <file>] [-version] [-reset-admin]\n\n", config.AppName)
+		fmt.Fprintf(fs.Output(), "Self-hosted feed reader. Settings come from FR_* environment\n")
 		fmt.Fprintf(fs.Output(), "variables (see .env.example); the environment overrides the config file.\n\n")
 		fs.PrintDefaults()
 	}
@@ -162,9 +178,36 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 	return opts, nil
 }
 
+// adminUserID is the administrator account: the first one, created by the
+// setup flow.
+const adminUserID = 1
+
+// resetAdmin un-claims the administrator account so that the next start
+// prints a setup link (see the package documentation).
+func resetAdmin(ctx context.Context, cfg config.Config, stdout io.Writer) (err error) {
+	if _, err := os.Stat(cfg.DBPath()); err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	st, err := store.OpenSQLite(cfg.DBPath())
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close database: %w", cerr))
+		}
+	}()
+	if err := st.UnclaimUser(ctx, adminUserID); err != nil {
+		return fmt.Errorf("reset the administrator: %w", err)
+	}
+	_, err = fmt.Fprintln(stdout, "The administrator account was reset; its data is kept. "+
+		"Start the server and open the setup link it prints to choose a new username and password.")
+	return err
+}
+
 // serve wires store, fetcher, scheduler, resolver and web UI, then runs the
 // scheduler and the HTTP server until ctx is done or the server fails.
-func serve(ctx context.Context, cfg config.Config, log *slog.Logger) (err error) {
+func serve(ctx context.Context, cfg config.Config, log *slog.Logger, stderr io.Writer) (err error) {
 	if err := os.MkdirAll(cfg.DataDir, dataDirPerm); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
 	}
@@ -178,11 +221,24 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) (err error)
 		}
 	}()
 
+	unclaimed, err := st.Unclaimed(ctx)
+	if err != nil {
+		return fmt.Errorf("check accounts: %w", err)
+	}
+	var setupToken string
+	var setupDigest []byte
+	if unclaimed {
+		if setupToken, setupDigest, err = auth.NewToken(); err != nil {
+			return err
+		}
+	}
+
 	fetcher := fetch.New(cfg)
 	scheduler := sched.New(st, fetcher, cfg, log.With("component", "sched"))
 	handler, err := web.New(web.Deps{
 		Config:       cfg,
 		Store:        st,
+		SetupToken:   setupDigest,
 		Sched:        scheduler,
 		Resolver:     resolve.New(scheduler.ResolveFetcher()),
 		Log:          log.With("component", "web"),
@@ -202,13 +258,17 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger) (err error)
 	// requests still in flight can trigger refreshes.
 	schedCtx, stopSched := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopSched()
-	schedDone := runBackground(schedCtx, scheduler, transcript.New(fetcher), log)
+	schedDone := runBackground(schedCtx, scheduler, transcript.New(fetcher), st, log)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("feedreader started", "version", config.Version, "listen", "http://"+ln.Addr().String(),
 		"db", cfg.DBPath(), "time_zone", timeZone(time.Now()), "transcripts", cfg.Transcripts,
-		"youtube_fallback", cfg.YouTubeFallback)
+		"youtube_fallback", cfg.YouTubeFallback, "signup", cfg.Signup,
+		"fetch_private", fetchPrivate(cfg))
+	if unclaimed {
+		printSetupLink(stderr, ln.Addr(), setupToken)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -237,14 +297,65 @@ func timeZone(now time.Time) string {
 	return fmt.Sprintf("%s (%s, UTC%s)", name, abbr, now.Format("-07:00"))
 }
 
+// fetchPrivate names the effective private-address policy for the startup
+// log, and whether FR_FETCH_PRIVATE set it or FR_SIGNUP implied it.
+func fetchPrivate(cfg config.Config) string {
+	mode := config.FetchPrivateAllow
+	if cfg.DenyPrivateFetches() {
+		mode = config.FetchPrivateDeny
+	}
+	if cfg.FetchPrivate == "" {
+		return mode + " (from FR_SIGNUP=" + cfg.Signup + ")"
+	}
+	return mode
+}
+
+// printSetupLink writes the one-time setup link. It goes straight to
+// stderr, not through the logger: FR_LOG_LEVEL=error must not hide it, and
+// it is printed nowhere else. The code is in the URL fragment, which
+// browsers never send, so it stays out of request and proxy logs.
+func printSetupLink(w io.Writer, addr net.Addr, token string) {
+	host := addr.String()
+	if h, port, err := net.SplitHostPort(host); err == nil {
+		if ip := net.ParseIP(h); ip == nil || ip.IsUnspecified() {
+			host = net.JoinHostPort("localhost", port)
+		}
+	}
+	fmt.Fprintf(w, "\nNo account exists yet. To create the administrator account, open:\n\n"+
+		"    http://%s/setup#%s\n\n"+
+		"Use the address you reach this server at, if it differs. The link works once,\n"+
+		"and a new one is printed at every start until it is used.\n\n", host, token)
+}
+
+// purgeSessions deletes expired and idle sessions now and then until ctx
+// is done.
+func purgeSessions(ctx context.Context, st store.Accounts, log *slog.Logger) {
+	policy := store.SessionPolicy{Idle: config.SessionIdle, Touch: config.SessionTouch}
+	t := time.NewTicker(config.SessionPurgeInterval)
+	defer t.Stop()
+	for {
+		if n, err := st.PurgeSessions(ctx, time.Now(), policy); err != nil && ctx.Err() == nil {
+			log.Warn("could not purge expired sessions", "err", err)
+		} else if n > 0 {
+			log.Debug("purged expired sessions", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 // runBackground runs the scheduler and its transcript worker (fetching
 // through tr) until ctx is done. The worker always runs, so the UI's switch
 // can turn transcripts on without a restart; it makes no request while any
 // switch is off (FR_TRANSCRIPTS, cfg.Transcripts, is one). The returned
-// channel is closed once both have returned, so shutdown waits for both
-// before the database is closed.
-func runBackground(ctx context.Context, scheduler *sched.Scheduler, tr sched.Transcriber, log *slog.Logger) <-chan struct{} {
+// channel is closed once they and the session purge have returned, so
+// shutdown waits for all of them before the database is closed.
+func runBackground(ctx context.Context, scheduler *sched.Scheduler, tr sched.Transcriber, st store.Accounts, log *slog.Logger) <-chan struct{} {
 	var wg sync.WaitGroup
+	wg.Go(func() { purgeSessions(ctx, st, log) })
 	wg.Go(func() {
 		if err := scheduler.Run(ctx); err != nil {
 			log.Error("scheduler failed", "err", err)

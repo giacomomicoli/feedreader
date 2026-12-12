@@ -1,0 +1,89 @@
+{{/* Administrator's Users page: accounts and invite links. An invite link
+     is shown once, right after it is made: only its digest is stored. */}}
+{{define "page-users"}}
+<div class="page page-narrow">
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1 class="page-title">Users</h1>
+      <p class="topbar-sub">Accounts on this server and invite links</p>
+    </div>
+    <div class="toolbar">{{template "theme-switch"}}</div>
+  </header>
+
+  <section class="panel">
+    <h2>Invite someone</h2>
+    {{if .SignupClosed}}
+    <p>Sign-up is closed on this server (FR_SIGNUP=closed): invite links cannot be made or used.</p>
+    {{else}}
+    {{with .NewLink}}
+    <div class="stack">
+      <label for="invite-link">Send this link to the person you invite. It is shown only now, works once and expires in {{$.TTL}}.</label>
+      <input id="invite-link" type="text" value="{{.}}" readonly spellcheck="false">
+    </div>
+    {{end}}
+    <form class="stack" method="post" action="/users/invites">
+      <p class="field-note">Whoever opens an invite link chooses a username and password and gets an account of their own, with nothing shared with yours. At most {{.MaxOpen}} unused links at once.</p>
+      <p class="form-error" role="alert">{{.Error}}</p>
+      <div class="actions"><button class="btn btn-primary" type="submit">Create invite link</button></div>
+    </form>
+    {{end}}
+  </section>
+
+  <section class="panel">
+    <h2>Accounts</h2>
+    <ul class="user-list">
+      {{range .Users}}
+      <li class="user-row">
+        <span class="user-name">{{if .Username}}{{.Username}}{{else}}(not set up yet){{end}}{{if .Admin}} <span class="field-note">· administrator</span>{{end}}{{if .Self}} <span class="field-note">(you)</span>{{end}}</span>
+        <span class="field-note">since {{.Created}}</span>
+        {{if not .Self}}<a class="btn btn-quiet" href="/users/{{.ID}}/delete">Delete</a>{{end}}
+      </li>
+      {{end}}
+    </ul>
+  </section>
+
+  {{if .Invites}}
+  <section class="panel">
+    <h2>Invite links</h2>
+    <ul class="user-list">
+      {{range .Invites}}
+      <li class="user-row">
+        <span class="user-name">Made {{.Created}}</span>
+        <span class="field-note">{{.Status}}</span>
+        <form method="post" action="/users/invites/{{.ID}}/delete"><button class="btn btn-quiet" type="submit">{{if .Open}}Revoke{{else}}Remove{{end}}</button></form>
+      </li>
+      {{end}}
+    </ul>
+  </section>
+  {{end}}
+</div>
+{{end}}
+
+{{/* The signed-in user's account: change password. */}}
+{{define "page-account"}}
+<div class="page page-narrow">
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1 class="page-title">Account</h1>
+      <p class="topbar-sub">Signed in as {{.Username}}</p>
+    </div>
+    <div class="toolbar">{{template "theme-switch"}}</div>
+  </header>
+  <section class="panel">
+    <h2>Change password</h2>
+    <form class="stack" method="post" action="/account/password">
+      <input type="text" name="username" value="{{.Username}}" autocomplete="username" hidden>
+      <label for="account-current">Current password</label>
+      <input id="account-current" name="current" type="password" required maxlength="{{maxPassword}}" autocomplete="current-password">
+      <label for="account-new">New password</label>
+      <input id="account-new" name="password" type="password" required minlength="{{minPassword}}" maxlength="{{maxPassword}}" autocomplete="new-password" aria-describedby="account-new-note">
+      <p class="field-note" id="account-new-note">At least {{minPassword}} characters. Changing it signs you out everywhere else.</p>
+      <label for="account-new2">Repeat new password</label>
+      <input id="account-new2" name="password2" type="password" required minlength="{{minPassword}}" maxlength="{{maxPassword}}" autocomplete="new-password">
+      <p class="form-error" role="alert">{{.Error}}</p>
+      {{with .Saved}}<p class="field-note" role="status">{{.}}</p>{{end}}
+      <div class="actions"><button class="btn btn-primary" type="submit">Change password</button></div>
+    </form>
+  </section>
+</div>
+{{end}}

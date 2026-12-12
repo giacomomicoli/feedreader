@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
+	"github.com/giacomomicoli/feedreader/internal/auth"
 	"github.com/giacomomicoli/feedreader/internal/config"
 	"github.com/giacomomicoli/feedreader/internal/resolve"
 	"github.com/giacomomicoli/feedreader/internal/sched"
@@ -22,28 +24,28 @@ import (
 
 // Scheduler is the subset of *sched.Scheduler the UI needs.
 type Scheduler interface {
-	Refresh(ctx context.Context, feedID int64) error
-	RefreshAll(ctx context.Context) error
-	Preview(ctx context.Context, feedURL string) (*sched.Preview, error)
-	Subscribe(ctx context.Context, sub sched.Subscription) (store.Feed, error)
+	Refresh(ctx context.Context, userID, feedID int64) error
+	RefreshAll(ctx context.Context, userID int64) error
+	Preview(ctx context.Context, userID int64, feedURL string) (*sched.Preview, error)
+	Subscribe(ctx context.Context, userID int64, sub sched.Subscription) (store.Feed, error)
 	// ScheduleIngest moves the next fetch of each feed earlier to its next
 	// digest ingestion time when that comes first; never later, and never
 	// for a feed in failure backoff.
-	ScheduleIngest(ctx context.Context, feedIDs []int64) error
+	ScheduleIngest(ctx context.Context, userID int64, feedIDs []int64) error
 	// TranscriptSwitchesOf returns the switches a feed's transcripts
-	// depend on (feedID 0: the server's and the global one).
-	TranscriptSwitchesOf(ctx context.Context, feedID int64) (sched.TranscriptSwitches, error)
-	// SetTranscripts turns the global transcript switch on or off
+	// depend on (feedID 0: the server's and the user's own).
+	TranscriptSwitchesOf(ctx context.Context, userID, feedID int64) (sched.TranscriptSwitches, error)
+	// SetTranscripts turns the user's transcript switch on or off
 	// (sched.ErrTranscriptsOff: on while FR_TRANSCRIPTS=false).
-	SetTranscripts(ctx context.Context, on bool) error
+	SetTranscripts(ctx context.Context, userID int64, on bool) error
 	// SetFeedTranscripts turns a source's transcript switch on or off.
-	SetFeedTranscripts(ctx context.Context, feedID int64, on bool) error
+	SetFeedTranscripts(ctx context.Context, userID, feedID int64, on bool) error
 	// RequestTranscript queues an entry's transcript at the user's request
 	// (sched.ErrNotAVideo, sched.ErrTranscriptsOff, store.ErrConflict).
-	RequestTranscript(ctx context.Context, entryID int64) error
+	RequestTranscript(ctx context.Context, userID, entryID int64) error
 	// SetMode makes a YouTube channel subscription follow all its uploads,
 	// only its regular videos or only its Shorts, by switching its feed URL.
-	SetMode(ctx context.Context, feedID int64, m resolve.Mode) (store.Feed, error)
+	SetMode(ctx context.Context, userID, feedID int64, m resolve.Mode) (store.Feed, error)
 }
 
 // rescheduler is implemented by a Scheduler that can pull a feed's next poll
@@ -51,7 +53,7 @@ type Scheduler interface {
 // effect now instead of after the old schedule fires. It never moves a poll
 // later and keeps an active failure backoff.
 type rescheduler interface {
-	Reschedule(ctx context.Context, feedID int64) error
+	Reschedule(ctx context.Context, userID, feedID int64) error
 }
 
 // The production scheduler reschedules.
@@ -62,13 +64,27 @@ type Resolver interface {
 	Resolve(ctx context.Context, raw string) (*resolve.Result, error)
 }
 
+// Store is what the UI may use of the database: accounts, and each user's
+// own data through ForUser. The poller's methods, which read and write any
+// user's feeds by id, are not part of it.
+type Store interface {
+	store.Accounts
+	ForUser(userID int64) store.UserStore
+}
+
+// The production store serves the UI.
+var _ Store = (*store.SQLite)(nil)
+
 // Deps are the server's collaborators.
 type Deps struct {
 	Config   config.Config
-	Store    store.Store
+	Store    Store
 	Sched    Scheduler
 	Resolver Resolver
 	Log      *slog.Logger
+	// SetupToken is the digest of the one-time setup code (auth.Digest),
+	// set while the first account is unclaimed; nil otherwise.
+	SetupToken []byte
 	// AllowedHosts are the host names (FR_ALLOWED_HOSTS) the UI answers to
 	// besides localhost, IP literals and the host of Config.Listen, e.g. the
 	// site name of the reverse proxy in front of it. See checkHost.
@@ -78,7 +94,7 @@ type Deps struct {
 // server holds the handlers' shared state.
 type server struct {
 	cfg      config.Config
-	store    store.Store
+	store    Store
 	sched    Scheduler
 	resolver Resolver
 	log      *slog.Logger
@@ -89,6 +105,14 @@ type server struct {
 	// loc is the time zone of digest ingestion times, the server's local
 	// time zone (as the scheduler's); replaced in tests.
 	loc *time.Location
+
+	hasher   *auth.Hasher
+	throttle *auth.Throttle
+	// Per-user limits on fetches made on demand (config.Refresh*, AddChecks*).
+	refreshAll, refreshFeed, addChecks *rateLimiter
+	newLinks                           newLinks               // invite links waiting to be shown once
+	claimed                            atomic.Bool            // the first account is claimed (see unclaimed)
+	setup                              atomic.Pointer[[]byte] // digest of the setup code; nil once used
 }
 
 // New returns the complete HTTP handler (routes, static files, security
@@ -106,17 +130,26 @@ func newServer(d Deps) (*server, error) {
 		return nil, errors.New("web: Store, Sched and Resolver are required")
 	}
 	s := &server{
-		cfg:      d.Config,
-		store:    d.Store,
-		sched:    d.Sched,
-		resolver: d.Resolver,
-		log:      d.Log,
-		hosts:    allowedHosts(d.Config.Listen, d.AllowedHosts),
-		now:      time.Now,
-		loc:      time.Local,
+		cfg:         d.Config,
+		store:       d.Store,
+		sched:       d.Sched,
+		resolver:    d.Resolver,
+		log:         d.Log,
+		hosts:       allowedHosts(d.Config.Listen, d.AllowedHosts),
+		now:         time.Now,
+		loc:         time.Local,
+		hasher:      auth.NewHasher(auth.DefaultParams, config.HashSlots, config.HashWait),
+		throttle:    newLoginThrottle(nil),
+		refreshAll:  newRateLimiter(config.RefreshAllBurst, config.RefreshAllEvery),
+		refreshFeed: newRateLimiter(config.RefreshFeedBurst, config.RefreshFeedEvery),
+		addChecks:   newRateLimiter(config.AddChecksBurst, config.AddChecksEvery),
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
+	}
+	if d.SetupToken != nil {
+		digest := d.SetupToken
+		s.setup.Store(&digest)
 	}
 	staticRoot, err := fs.Sub(assets.Static, "static")
 	if err != nil {
@@ -126,9 +159,12 @@ func newServer(d Deps) (*server, error) {
 		return nil, fmt.Errorf("web: %w", err)
 	}
 	funcs := template.FuncMap{
-		"asset":   s.static.url,
-		"maxName": func() int { return maxNameLen },
-		"maxURL":  func() int { return maxURLLen },
+		"asset":       s.static.url,
+		"maxName":     func() int { return maxNameLen },
+		"maxURL":      func() int { return maxURLLen },
+		"maxUsername": func() int { return config.UsernameMaxLen },
+		"maxPassword": func() int { return config.PasswordMaxBytes },
+		"minPassword": func() int { return config.PasswordMinLen },
 	}
 	if s.tmpl, err = newRenderer(assets.Templates, funcs); err != nil {
 		return nil, fmt.Errorf("web: %w", err)
@@ -142,6 +178,24 @@ func (s *server) handler() http.Handler {
 
 	mux.Handle("GET /static/", s.static)
 	mux.HandleFunc("GET /favicon.ico", s.static.favicon)
+	mux.HandleFunc("GET /login", s.handleLoginPage)
+	mux.HandleFunc("POST /login", s.handleLogin)
+	mux.HandleFunc("POST /logout", s.handleLogout)
+	mux.HandleFunc("GET /setup", s.handleSetupPage)
+	mux.HandleFunc("POST /setup", s.handleSetup)
+	mux.HandleFunc("GET /invite", s.handleInvitePage)
+	mux.HandleFunc("POST /invite", s.handleInvite)
+	mux.HandleFunc("GET /signup", s.handleSignupPage)
+	mux.HandleFunc("POST /signup", s.handleSignup)
+
+	mux.HandleFunc("GET /account", s.handleAccount)
+	mux.HandleFunc("POST /account/password", s.handlePasswordChange)
+	mux.HandleFunc("GET /users", s.adminOnly(s.handleUsers))
+	mux.HandleFunc("POST /users/invites", s.adminOnly(s.handleInviteCreate))
+	mux.HandleFunc("POST /users/invites/{id}/delete", s.adminOnly(s.handleInviteDelete))
+	mux.HandleFunc("GET /users/{id}/delete", s.adminOnly(s.handleUserDeleteConfirm))
+	mux.HandleFunc("POST /users/{id}/delete", s.adminOnly(s.handleUserDelete))
+
 	mux.HandleFunc("GET /{$}", s.handleHome)
 	mux.HandleFunc("GET /entries", s.handleEntries)
 	mux.HandleFunc("GET /entries/{id}", s.handleEntry)
@@ -192,6 +246,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("/", s.handleNotFound)
 
 	var h http.Handler = mux
+	h = s.authenticate(h)
 	h = limitBody(h)
 	h = s.crossOrigin(h)
 	h = s.checkHost(h)

@@ -78,13 +78,19 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	// ends after this time (see refreshedSince).
 	accepted := s.now()
 	if sc.Kind == store.ScopeFeed {
-		if _, err := s.store.GetFeed(ctx, sc.ID); err != nil {
+		if _, err := s.us(ctx).GetFeed(ctx, sc.ID); err != nil {
 			s.fail(w, r, fmt.Errorf("get feed %d: %w", sc.ID, err))
 			return
 		}
-		err = s.sched.Refresh(ctx, sc.ID)
+		if s.limited(w, r, s.refreshFeed, "refreshes") {
+			return
+		}
+		err = s.sched.Refresh(ctx, userID(ctx), sc.ID)
 	} else {
-		err = s.sched.RefreshAll(ctx)
+		if s.limited(w, r, s.refreshAll, "refreshes of everything") {
+			return
+		}
+		err = s.sched.RefreshAll(ctx, userID(ctx))
 	}
 	if err != nil {
 		s.fail(w, r, fmt.Errorf("refresh: %w", err))
@@ -214,14 +220,14 @@ func (s *server) parseRefreshCheck(q url.Values) (since time.Time, upTo int64, a
 func (s *server) refreshDone(ctx context.Context, sc store.Scope, since time.Time) (bool, error) {
 	var feeds []store.Feed
 	if sc.Kind == store.ScopeFeed {
-		f, err := s.store.GetFeed(ctx, sc.ID)
+		f, err := s.us(ctx).GetFeed(ctx, sc.ID)
 		if err != nil {
 			return false, fmt.Errorf("get feed %d: %w", sc.ID, err)
 		}
 		feeds = []store.Feed{f}
 	} else {
 		var err error
-		if feeds, err = s.store.ListFeeds(ctx); err != nil {
+		if feeds, err = s.us(ctx).ListFeeds(ctx); err != nil {
 			return false, fmt.Errorf("list feeds: %w", err)
 		}
 	}

@@ -126,9 +126,9 @@ func TestTranscriptFetchButton(t *testing.T) {
 	}
 
 	// Off for the source: refused.
-	mustSet(t, e.sched.SetFeedTranscripts(context.Background(), f.ID, false))
+	mustSet(t, e.sched.SetFeedTranscripts(context.Background(), 1, f.ID, false))
 	wantStatus(t, e.post(path+"/transcript/fetch", nil, htmx), http.StatusConflict)
-	mustSet(t, e.sched.SetFeedTranscripts(context.Background(), f.ID, true))
+	mustSet(t, e.sched.SetFeedTranscripts(context.Background(), 1, f.ID, true))
 
 	// An article is not a video; a fetched transcript is not fetched again.
 	_, post := e.summaryEntry(store.KindRSS, "Synthetic Blog", "https://www.youtube.com/watch?v=abcdefghijk", videoDescription)
@@ -220,7 +220,7 @@ func TestFeedTranscriptsPanel(t *testing.T) {
 	wantContains(t, body, `<section class="panel" id="feed-transcripts">`,
 		`hx-post="`+path+`/transcripts" hx-target="#feed-transcripts" hx-swap="outerHTML"`,
 		`<input type="checkbox" name="transcripts" value="1" checked aria-describedby="feed-transcripts-note">`,
-		"On for this source, but video transcripts are off globally (bottom of the sidebar).")
+		"On for this source, but your video transcripts are off (bottom of the sidebar).")
 	checkCSPMarkup(t, "feed settings", body)
 	wantNotContains(t, e.get("/feeds/"+idStr(blog.ID)).Body.String(), "feed-transcripts")
 

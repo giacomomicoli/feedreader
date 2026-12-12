@@ -131,7 +131,7 @@ func New(cfg config.Config) *Client {
 	}
 	return &Client{
 		hc: &http.Client{
-			Transport:     newTransport(),
+			Transport:     newTransport(cfg.DenyPrivateFetches()),
 			CheckRedirect: checkRedirect,
 		},
 		userAgent: ua,
