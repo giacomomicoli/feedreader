@@ -16,6 +16,10 @@ doesn't cooperate.
 
 ## Adding a source
 
+Sources, folders, tags, digests and read state belong to your account: other
+people on the same server never see them, and a feed that two people both
+follow is stored and checked once for each of them.
+
 Click **Add source** and paste one of these:
 
 | You paste | feedreader subscribes to |
@@ -31,6 +35,11 @@ parameters) becomes `https://www.youtube.com/feeds/videos.xml?channel_id=UC…`,
 and a channel's *Videos only* or *Shorts only* list becomes
 `https://www.youtube.com/feeds/videos.xml?playlist_id=…`. Sources added with
 an older version keep the URL they had.
+
+Addresses that are not on the public internet (`localhost`, your LAN, and
+similar) are refused when anyone can sign up (`FR_SIGNUP=open`), and allowed
+otherwise; `FR_FETCH_PRIVATE` overrides this (see
+[Configuration](../README.md#configuration)).
 
 Before confirming you can edit the title, pick or create a folder and, for a
 YouTube channel, choose what to follow (see [Videos and Shorts](#videos-and-shorts)).
@@ -55,7 +64,9 @@ source — right away. When the checks are done, the grid reloads if new
 entries arrived that it can show; otherwise it stays as it is (including the
 pages you loaded) and tells you there's nothing new. It gives up waiting
 after about a minute and shows what has arrived so far; reload the page later
-for slower sources.
+for slower sources. Refreshes are paced per account: refreshing everything
+works 5 times in a row, then once every 5 minutes; one source 10 times, then
+once every 30 seconds. Past that, feedreader tells you how long to wait.
 
 **Failures.** A failed check is retried after 15 minutes, then less and less
 often, down to once a day, and a server's `Retry-After` is always honoured.
